@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.local
+*.log
+uploads/
+exports/
+dist/
+build/
+frontend/node_modules.tar
+.DS_Store
+*.sqlite
+.vscode/
+.idea/
