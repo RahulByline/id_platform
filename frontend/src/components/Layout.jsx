@@ -6,6 +6,7 @@ const STAGES = [
   { id: 'pre', label: 'Ingest', icon: '↑', desc: 'Upload & Analyse', path: 'wizard' },
   { id: 'stage1', label: 'Parameters', icon: '⚙', desc: '12 ID Inputs', path: 'stage1' },
   { id: 'stage2', label: 'IDD', icon: '≡', desc: 'Outline & Strategy', path: 'stage2' },
+  { id: 'guidelines', label: 'Guidelines', icon: '⎘', desc: 'Upload Files', path: 'guidelines' },
   { id: 'stage3', label: 'Storyboard', icon: '▸', desc: 'Screen by Screen', path: 'stage3' },
   { id: 'stage4', label: 'Mockups', icon: '◇', desc: 'Visual Concepts', path: 'stage4' },
 ];
@@ -14,6 +15,8 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const { id } = useParams();
   const canCreateProject = canAccess(user, 'project.create');
+  const projectIdNum = Number(id);
+  const hasValidProjectId = Number.isInteger(projectIdNum) && projectIdNum > 0;
 
   return (
     <div className="min-h-screen grid grid-cols-[260px_1fr] grid-rows-[auto_1fr]">
@@ -88,7 +91,7 @@ export default function Layout() {
             </NavLink>
           </>
         )}
-        {id && (
+        {hasValidProjectId && (
           <>
             <div className="h-px bg-white/5 mx-6 my-4" />
             <div className="font-mono text-[9px] uppercase tracking-[0.2em] text-mist px-6 pb-3 opacity-60">
@@ -97,7 +100,7 @@ export default function Layout() {
             {STAGES.map((stage) => (
               <NavLink
                 key={stage.id}
-                to={`/projects/${id}/${stage.path}`}
+                to={`/projects/${projectIdNum}/${stage.path}`}
                 className={({ isActive }) =>
                   `flex items-center gap-3 px-6 py-3 transition border-l-[3px] ${
                     isActive ? 'bg-sage/15 border-sage2' : 'border-transparent hover:bg-white/5'
@@ -126,7 +129,7 @@ export default function Layout() {
         </div>
       </aside>
 
-      <main className="bg-paper overflow-y-auto min-h-[calc(100vh-56px)]">
+      <main className="bg-paper overflow-y-auto min-h-0 h-full flex flex-col">
         <Outlet />
       </main>
     </div>

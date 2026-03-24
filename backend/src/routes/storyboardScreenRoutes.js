@@ -4,6 +4,8 @@ import { queryOne, execute, query } from '../lib/db.js';
 import * as aiService from '../services/aiService.js';
 import { logger } from '../utils/logger.js';
 import { stripHtml } from '../utils/htmlUtils.js';
+import { parseFile } from '../services/fileParserService.js';
+import path from 'path';
 
 const router = Router();
 
@@ -108,6 +110,45 @@ async function findScreenFull(screenId) {
     [screenId]
   );
   return row ? mapScreenJoinRow(row) : null;
+}
+
+async function loadGuidelineContext(projectId) {
+  const row = await queryOne(
+    `SELECT accessibility_guideline_path AS accessibilityGuidelinePath,
+            accessibility_guideline_name AS accessibilityGuidelineName,
+            content_guideline_path AS contentGuidelinePath,
+            content_guideline_name AS contentGuidelineName
+     FROM Project WHERE id = ? LIMIT 1`,
+    [projectId]
+  );
+
+  const parseGuideline = async (filePath) => {
+    if (!filePath) return '';
+    try {
+      const ext = path.extname(filePath || '').toLowerCase();
+      const chunks = await parseFile(filePath, ext);
+      const text = (chunks || [])
+        .map((c) => String(c?.text || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+      return text.slice(0, 30000);
+    } catch (err) {
+      logger.warn('Guideline parse failed:', err.message);
+      return '';
+    }
+  };
+
+  const [accessibilityGuidelineText, designGuidelineText] = await Promise.all([
+    parseGuideline(row?.accessibilityGuidelinePath),
+    parseGuideline(row?.contentGuidelinePath),
+  ]);
+
+  return {
+    accessibilityGuidelineName: row?.accessibilityGuidelineName || null,
+    designGuidelineName: row?.contentGuidelineName || null,
+    accessibilityGuidelineText,
+    designGuidelineText,
+  };
 }
 
 async function ensureScreenAccess(req, res, next) {
@@ -230,8 +271,9 @@ router.post(
           [screen.projectId]
         ),
       ]);
+      const guidelineContext = await loadGuidelineContext(screen.projectId);
       const fullScreen = await findScreenFull(screen.id);
-      const prompt = aiService.buildStoryboardPrompt(fullScreen, outline, idd);
+      const prompt = aiService.buildStoryboardPrompt(fullScreen, outline, idd, guidelineContext);
       let updated = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {

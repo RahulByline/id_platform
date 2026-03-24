@@ -1,7 +1,14 @@
 import app from './app.js';
 import { config } from './config/index.js';
 import { endPool } from './lib/db.js';
-import { ensureRolePermissionsColumn } from './lib/ensureSchema.js';
+import {
+  ensureRolePermissionsColumn,
+  ensureAiUsageEventTable,
+  ensureProjectBulkUploadColumns,
+  ensureProjectGuidelineFileColumns,
+  ensureUploadedFileUploadStatusColumn,
+  ensureBrandingFontFileColumns,
+} from './lib/ensureSchema.js';
 import fs from 'fs/promises';
 
 async function ensureDirs() {
@@ -12,6 +19,11 @@ async function ensureDirs() {
 async function main() {
   await ensureDirs();
   await ensureRolePermissionsColumn();
+  await ensureAiUsageEventTable();
+  await ensureProjectBulkUploadColumns();
+  await ensureProjectGuidelineFileColumns();
+  await ensureUploadedFileUploadStatusColumn();
+  await ensureBrandingFontFileColumns();
   app.listen(config.port, () => {
     console.log(`Server running on http://localhost:${config.port}`);
   });

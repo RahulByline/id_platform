@@ -73,7 +73,7 @@ router.post('/', upload.array('files', 20), async (req, res) => {
       const record = await queryOne(
         `SELECT id, project_id AS projectId, original_name AS originalName, stored_name AS storedName,
                 file_type AS fileType, mime_type AS mimeType, file_size AS fileSize, storage_path AS storagePath,
-                extracted_text_path AS extractedTextPath, upload_status AS uploadStatus,
+                upload_status AS uploadStatus,
                 created_at AS createdAt, updated_at AS updatedAt
          FROM UploadedFile WHERE id = ?`,
         [ins.insertId]
@@ -117,7 +117,7 @@ router.get('/', async (req, res) => {
     const files = await query(
       `SELECT id, project_id AS projectId, original_name AS originalName, stored_name AS storedName,
               file_type AS fileType, mime_type AS mimeType, file_size AS fileSize, storage_path AS storagePath,
-              extracted_text_path AS extractedTextPath, upload_status AS uploadStatus,
+              upload_status AS uploadStatus,
               created_at AS createdAt, updated_at AS updatedAt
        FROM UploadedFile WHERE project_id = ? ORDER BY created_at DESC`,
       [projectId]

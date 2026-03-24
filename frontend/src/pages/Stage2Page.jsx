@@ -183,19 +183,32 @@ export default function Stage2Page() {
   const [expanded, setExpanded] = useState({});
   const [moduleCount, setModuleCount] = useState(4);
   const [proceeding, setProceeding] = useState(false);
+  const [guidelineStatus, setGuidelineStatus] = useState({
+    accessibilityGuidelineName: null,
+    contentGuidelineName: null,
+  });
 
   useEffect(() => {
     Promise.all([
       api.get(`/projects/${id}/outline`).then((r) => r.data.modules || []),
       api.get(`/projects/${id}/idd`).then((r) => r.data).catch(() => null),
+      api.get(`/projects/${id}/guidelines`).then((r) => r.data || {}).catch(() => ({})),
     ])
-      .then(([mods, iddData]) => {
+      .then(([mods, iddData, guidelines]) => {
         setModules(mods);
         setIdd(iddData);
+        setGuidelineStatus({
+          accessibilityGuidelineName: guidelines?.accessibilityGuidelineName || null,
+          contentGuidelineName: guidelines?.contentGuidelineName || null,
+        });
       })
       .catch(() => {})
       .finally(() => setLoading(false));
   }, [id]);
+
+  const hasUploadedGuidelines =
+    String(guidelineStatus.accessibilityGuidelineName || '').trim().length > 0 &&
+    String(guidelineStatus.contentGuidelineName || '').trim().length > 0;
 
   const generateOutline = async () => {
     setGenerating(true);
@@ -513,12 +526,24 @@ export default function Stage2Page() {
           ↩ Back
         </button>
         <button
-          onClick={proceedToStoryboard}
-          disabled={proceeding || modules.length === 0}
-          className="px-5 py-2.5 bg-ink text-paper font-semibold rounded-lg hover:bg-slate disabled:opacity-50"
+          onClick={() => navigate(`/projects/${id}/guidelines`)}
+          className="px-5 py-2.5 border border-sage text-sage rounded-lg font-semibold hover:bg-sage/10"
         >
-          {proceeding ? 'Generating storyboard & content...' : 'Proceed to Storyboard →'}
+          Upload Guideline Files
         </button>
+        {hasUploadedGuidelines ? (
+          <button
+            onClick={proceedToStoryboard}
+            disabled={proceeding || modules.length === 0}
+            className="px-5 py-2.5 bg-ink text-paper font-semibold rounded-lg hover:bg-slate disabled:opacity-50"
+          >
+            {proceeding ? 'Generating storyboard & content...' : 'Proceed to Storyboard →'}
+          </button>
+        ) : (
+          <div className="px-4 py-2.5 text-xs text-mist border border-cream rounded-lg bg-paper/60 flex items-center">
+            Upload Accessibility and Design guideline files to enable Proceed.
+          </div>
+        )}
       </div>
     </div>
   );

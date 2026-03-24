@@ -24,9 +24,73 @@ const BRIEF_SELECT = `id, project_id AS projectId, topic_summary AS topicSummary
   identified_gaps_json AS identifiedGapsJson, sme_dependency_flags_json AS smeDependencyFlagsJson, tone_style AS toneStyle,
   ai_generated AS aiGenerated, version_no AS versionNo, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
 
+function classifyFileRole(fileName = '') {
+  const n = String(fileName || '').toLowerCase();
+  const instructionHints = [
+    'guideline',
+    'guide',
+    'instruction',
+    'style',
+    'template',
+    'brand',
+    'design',
+    'ui',
+    'ux',
+    'wireframe',
+    'mockup',
+    'theme',
+  ];
+  const contentHints = [
+    'content',
+    'module',
+    'topic',
+    'lesson',
+    'course',
+    'training',
+    'manual',
+    'policy',
+    'sop',
+    'handbook',
+    'material',
+  ];
+  if (instructionHints.some((k) => n.includes(k))) return 'instruction';
+  if (contentHints.some((k) => n.includes(k))) return 'content';
+  return 'content';
+}
+
 router.post('/analyze-content', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const uploadGuidelinesInput = req.body?.uploadGuidelines;
+    const requiredDataInput = req.body?.requiredData;
+    if (uploadGuidelinesInput !== undefined || requiredDataInput !== undefined) {
+      const sets = [];
+      const vals = [];
+      if (uploadGuidelinesInput !== undefined) {
+        sets.push('upload_guidelines = ?');
+        vals.push(String(uploadGuidelinesInput || '').trim() || null);
+      }
+      if (requiredDataInput !== undefined) {
+        sets.push('required_data = ?');
+        vals.push(String(requiredDataInput || '').trim() || null);
+      }
+      if (sets.length) {
+        vals.push(projectId);
+        await execute(`UPDATE Project SET ${sets.join(', ')} WHERE id = ?`, vals);
+      }
+    }
+    const projectMeta = await queryOne(
+      `SELECT upload_guidelines AS uploadGuidelines, required_data AS requiredData
+       FROM Project WHERE id = ? LIMIT 1`,
+      [projectId]
+    );
+    const uploadedFiles = await query(
+      `SELECT id, original_name AS originalName, upload_status AS uploadStatus, created_at AS createdAt
+       FROM UploadedFile
+       WHERE project_id = ?
+       ORDER BY created_at ASC`,
+      [projectId]
+    );
     const contents = await query(
       `SELECT ec.id, ec.file_id AS fileId, ec.source_label AS sourceLabel, ec.source_type AS sourceType,
               ec.section_reference AS sectionReference, ec.extracted_text AS extractedText, ec.sequence_no AS sequenceNo,
@@ -39,14 +103,49 @@ router.post('/analyze-content', async (req, res) => {
       [projectId]
     );
 
-    const corpusText = contents.map((c) => c.extractedText).join('\n\n');
-    const fileNames = [...new Set(contents.map((c) => c.file_originalName).filter(Boolean))];
+    const byFileId = new Map();
+    for (const c of contents) {
+      if (!byFileId.has(c.fileId)) byFileId.set(c.fileId, []);
+      byFileId.get(c.fileId).push(c);
+    }
+
+    const contentCorpusParts = [];
+    const instructionCorpusParts = [];
+    const contentSourceFiles = [];
+    const instructionSourceFiles = [];
+    for (const file of uploadedFiles) {
+      const chunks = byFileId.get(file.id) || [];
+      if (!chunks.length) continue;
+      const role = classifyFileRole(file.originalName);
+      const targetParts = role === 'instruction' ? instructionCorpusParts : contentCorpusParts;
+      targetParts.push(`\n===== SOURCE FILE: ${file.originalName} =====`);
+      if (role === 'instruction') instructionSourceFiles.push(file.originalName);
+      else contentSourceFiles.push(file.originalName);
+      for (const ch of chunks) {
+        const section = ch.sectionReference ? ` [${ch.sectionReference}]` : '';
+        const text = String(ch.extractedText || '').trim();
+        if (!text) continue;
+        targetParts.push(`-- ${ch.sourceType?.toUpperCase() || 'FILE'}${section}\n${text}`);
+      }
+    }
+    const corpusText = contentCorpusParts.join('\n\n').trim();
+    const instructionCorpus = instructionCorpusParts.join('\n\n').trim();
+    const fileNames = [...new Set(contentSourceFiles.filter(Boolean))];
+    const parsedFileIds = new Set(contents.map((c) => c.fileId));
+    const failedFiles = uploadedFiles.filter(
+      (f) =>
+        !parsedFileIds.has(f.id) ||
+        String(f.uploadStatus || '').toLowerCase().includes('failed')
+    );
 
     if (!corpusText.trim()) {
       return res.status(400).json({ error: 'No content to analyze. Upload and parse files first.' });
     }
 
-    const prompt = aiService.buildContentBriefPrompt(corpusText, fileNames);
+    const prompt = aiService.buildContentBriefPrompt(corpusText, fileNames, projectMeta || {}, {
+      instructionCorpus,
+      instructionSourceFiles: [...new Set(instructionSourceFiles.filter(Boolean))],
+    });
     let json;
     let rawText;
     try {
@@ -89,7 +188,22 @@ router.post('/analyze-content', async (req, res) => {
     );
 
     const record = await queryOne(`SELECT ${BRIEF_SELECT} FROM ContentBrief WHERE id = ?`, [ins.insertId]);
-    return res.json(record);
+    return res.json({
+      ...record,
+      analysisMeta: {
+        uploadedFiles: uploadedFiles.length,
+        parsedFiles: uploadedFiles.length - failedFiles.length,
+        contentFilesUsed: [...new Set(contentSourceFiles)].length,
+        instructionFilesUsed: [...new Set(instructionSourceFiles)].length,
+        contentSourceFiles: [...new Set(contentSourceFiles)],
+        instructionSourceFiles: [...new Set(instructionSourceFiles)],
+        failedFiles: failedFiles.map((f) => ({
+          id: f.id,
+          originalName: f.originalName,
+          uploadStatus: f.uploadStatus,
+        })),
+      },
+    });
   } catch (err) {
     logger.error('Content analysis error:', err.message);
     return res.status(500).json({ error: err.message || 'AI analysis failed' });
@@ -103,8 +217,7 @@ router.get('/content-brief', async (req, res) => {
       `SELECT ${BRIEF_SELECT} FROM ContentBrief WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
       [projectId]
     );
-    if (!brief) return res.status(404).json({ error: 'Content brief not found' });
-    return res.json(brief);
+    return res.json(brief || null);
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

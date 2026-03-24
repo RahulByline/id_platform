@@ -4,22 +4,68 @@ import api from '../api/client';
 
 const ALLOWED = ['.txt', '.docx', '.pdf', '.pptx', '.ppt'];
 
+function formatBytes(size) {
+  const n = Number(size) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function statusLabel(status) {
+  if (!status) return 'uploaded';
+  return String(status).replace(/_/g, ' ');
+}
+
 export default function ProjectWizard() {
   const { id: urlProjectId } = useParams();
   const isExistingProject = !!urlProjectId;
+  const parsedUrlProjectId = urlProjectId ? parseInt(urlProjectId, 10) : null;
+  const hasValidExistingProjectId = !isExistingProject || (Number.isInteger(parsedUrlProjectId) && parsedUrlProjectId > 0);
   const [step, setStep] = useState(isExistingProject ? 2 : 1);
   const [title, setTitle] = useState('');
-  const [projectId, setProjectId] = useState(isExistingProject ? parseInt(urlProjectId, 10) : null);
+  const [projectId, setProjectId] = useState(hasValidExistingProjectId ? parsedUrlProjectId : null);
   const [files, setFiles] = useState([]);
   const [analysing, setAnalysing] = useState(false);
   const [brief, setBrief] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(isExistingProject);
+  const [existingProjects, setExistingProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(!isExistingProject);
+  const [deletingProjectId, setDeletingProjectId] = useState(null);
   const fileInput = useRef(null);
   const navigate = useNavigate();
 
+  const openProject = (project) => {
+    const pid = project?.id;
+    if (!pid) return;
+    const stage = String(project?.currentStage || '').toLowerCase();
+    if (stage === 'stage1') {
+      navigate(`/projects/${pid}/stage1`);
+      return;
+    }
+    if (stage === 'stage2') {
+      navigate(`/projects/${pid}/stage2`);
+      return;
+    }
+    if (stage === 'stage3') {
+      navigate(`/projects/${pid}/stage3`);
+      return;
+    }
+    if (stage === 'stage4') {
+      navigate(`/projects/${pid}/stage4`);
+      return;
+    }
+    navigate(`/projects/${pid}/wizard`);
+  };
+
   useEffect(() => {
+    if (!hasValidExistingProjectId) {
+      navigate('/projects/new', { replace: true });
+      return;
+    }
     if (!isExistingProject || !urlProjectId) return;
+    setProjectId(parsedUrlProjectId);
     const loadExisting = async () => {
       setLoading(true);
       try {
@@ -41,12 +87,42 @@ export default function ProjectWizard() {
       }
     };
     loadExisting();
-  }, [isExistingProject, urlProjectId]);
+  }, [hasValidExistingProjectId, isExistingProject, navigate, parsedUrlProjectId, urlProjectId]);
+
+  useEffect(() => {
+    if (isExistingProject) return;
+    const loadProjects = async () => {
+      setProjectsLoading(true);
+      try {
+        const { data } = await api.get('/projects');
+        setExistingProjects(Array.isArray(data) ? data : []);
+      } catch {
+        setExistingProjects([]);
+      } finally {
+        setProjectsLoading(false);
+      }
+    };
+    loadProjects();
+  }, [isExistingProject]);
 
   const createProject = async () => {
     const { data } = await api.post('/projects', { title: title || 'Untitled Project' });
     setProjectId(data.id);
     setStep(2);
+  };
+
+  const deleteProject = async (project) => {
+    const ok = window.confirm(`Delete project "${project?.title || `Project ${project?.id}`}"? This cannot be undone.`);
+    if (!ok) return;
+    setDeletingProjectId(project.id);
+    try {
+      await api.delete(`/projects/${project.id}`);
+      setExistingProjects((prev) => prev.filter((p) => p.id !== project.id));
+    } catch (err) {
+      alert(err.response?.data?.error || 'Delete failed');
+    } finally {
+      setDeletingProjectId(null);
+    }
   };
 
   const handleUpload = async (e) => {
@@ -109,7 +185,7 @@ export default function ProjectWizard() {
           <div className="text-mist">Loading project…</div>
         )}
         {!loading && step === 1 && (
-          <div className="max-w-xl">
+          <div className="w-full min-h-[calc(100vh-250px)] flex flex-col">
             <label className="block text-sm font-semibold text-slate mb-2">Project title</label>
             <input
               type="text"
@@ -124,6 +200,68 @@ export default function ProjectWizard() {
             >
               Create & Continue
             </button>
+
+            <div className="mt-8 bg-white border border-cream rounded-2xl overflow-hidden flex-1 min-h-[300px] flex flex-col">
+              <div className="px-5 py-4 border-b border-cream flex items-center justify-between">
+                <h3 className="font-semibold text-ink">Existing Projects</h3>
+                <span className="text-xs font-mono text-mist uppercase tracking-wider">
+                  {projectsLoading ? 'Loading...' : `${existingProjects.length} total`}
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-auto">
+                {projectsLoading ? (
+                  <div className="px-5 py-4 text-sm text-mist">Loading projects...</div>
+                ) : existingProjects.length === 0 ? (
+                  <div className="px-5 py-4 text-sm text-mist">No projects created yet.</div>
+                ) : (
+                  existingProjects.map((p) => (
+                    <div
+                      key={p.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openProject(p)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openProject(p);
+                        }
+                      }}
+                      className="px-5 py-3 border-b border-cream last:border-b-0 flex items-center justify-between gap-3 cursor-pointer hover:bg-sage/5 focus:outline-none focus:ring-2 focus:ring-sage/30"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-ink truncate">{p.title || `Project ${p.id}`}</div>
+                        <div className="text-xs text-mist mt-0.5">
+                          {p.currentStage || 'pre'} · {p.status || 'draft'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openProject(p);
+                          }}
+                          className="px-3 py-1.5 border border-sage text-sage rounded-lg text-xs font-semibold hover:bg-sage/10 whitespace-nowrap"
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteProject(p);
+                          }}
+                          disabled={deletingProjectId === p.id}
+                          className="px-3 py-1.5 border border-rust text-rust rounded-lg text-xs font-semibold hover:bg-rust/10 whitespace-nowrap disabled:opacity-50"
+                        >
+                          {deletingProjectId === p.id ? 'Deleting...' : 'Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -160,6 +298,42 @@ export default function ProjectWizard() {
                 <p className="mt-4 text-sage font-semibold">{files.length} file(s) uploaded</p>
               )}
             </div>
+            {files.length > 0 && (
+              <div className="mt-6 bg-white border border-cream rounded-2xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-cream flex items-center justify-between">
+                  <h4 className="font-semibold text-ink">Uploaded files</h4>
+                  <span className="text-xs font-mono text-mist uppercase tracking-wider">
+                    {files.length} total
+                  </span>
+                </div>
+                <div className="max-h-[280px] overflow-auto">
+                  {files.map((f) => (
+                    <div
+                      key={f.id}
+                      className="px-6 py-3 border-b border-cream last:border-b-0 flex items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-ink truncate">{f.originalName || f.storedName}</div>
+                        <div className="text-xs text-mist mt-0.5 flex flex-wrap gap-2">
+                          <span>{(f.fileType || '').toUpperCase() || 'FILE'}</span>
+                          <span>•</span>
+                          <span>{formatBytes(f.fileSize)}</span>
+                          {f.createdAt ? (
+                            <>
+                              <span>•</span>
+                              <span>{new Date(f.createdAt).toLocaleString()}</span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-sage/10 text-sage text-xs font-semibold capitalize whitespace-nowrap">
+                        {statusLabel(f.uploadStatus)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {analysing && (
               <div className="mt-6 flex items-center gap-3 p-4 bg-sage/5 border border-sage/20 rounded-lg text-sage">
                 <div className="flex gap-1">

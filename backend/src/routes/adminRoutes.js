@@ -12,6 +12,8 @@ import {
   parseRolePermissions,
   serializeRolePermissions,
 } from '../utils/permissions.js';
+import { estimateGeminiCostUsd } from '../utils/geminiPricing.js';
+
 const router = Router();
 
 router.use(requireRole('admin'));
@@ -737,51 +739,64 @@ router.get('/analytics/ai-usage', async (req, res) => {
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const [settings, generations] = await Promise.all([
-      queryOne(
-        `SELECT model, provider FROM AiSettings ORDER BY id DESC LIMIT 1`
-      ),
-      query(
-        `SELECT prompt_text AS promptText, response_text AS responseText FROM AiGeneration
-         WHERE created_at >= ? AND status != 'failed'`,
-        [monthStart]
-      ),
-    ]);
+    const settings = await queryOne(
+      `SELECT model, provider FROM AiSettings ORDER BY id DESC LIMIT 1`
+    );
 
-    const modelName = settings?.model || 'gemini-1.5-flash';
+    const rows = await query(
+      `SELECT model,
+              COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+              COALESCE(SUM(candidates_tokens), 0) AS candidatesTokens,
+              COALESCE(SUM(total_tokens), 0) AS totalTokens,
+              COUNT(*) AS requestCount
+       FROM AiUsageEvent
+       WHERE provider = 'gemini' AND created_at >= ?
+       GROUP BY model
+       ORDER BY totalTokens DESC`,
+      [monthStart]
+    );
+
     const provider = settings?.provider || 'gemini';
 
-    const totalChars = generations.reduce((sum, g) => {
-      const p = g.promptText?.length || 0;
-      const r = g.responseText?.length || 0;
-      return sum + p + r;
-    }, 0);
+    const models = (rows || []).map((r) => {
+      const promptTokens = Number(r.promptTokens) || 0;
+      const candidatesTokens = Number(r.candidatesTokens) || 0;
+      const totalTokens = Number(r.totalTokens) || 0;
+      const cost = estimateGeminiCostUsd(r.model, promptTokens, candidatesTokens);
+      return {
+        model: r.model,
+        promptTokens,
+        candidatesTokens,
+        totalTokens,
+        tokens: totalTokens,
+        requestCount: Number(r.requestCount) || 0,
+        costUsd: Number(cost.toFixed(4)),
+      };
+    });
 
-    const totalTokens = Math.max(0, Math.round(totalChars / 4));
+    const maxTok = Math.max(0, ...models.map((m) => m.totalTokens), 1);
+    for (const m of models) {
+      m.usagePercent = Math.round((m.totalTokens / maxTok) * 100);
+    }
 
-    const pricePerMillion = modelName.includes('sonnet')
-      ? 12
-      : modelName.includes('opus')
-        ? 20
-        : modelName.includes('haiku')
-          ? 3
-          : modelName.includes('flash')
-            ? 2.5
-            : 5;
-
-    const estimatedCost = Number(((totalTokens / 1_000_000) * pricePerMillion).toFixed(2));
+    const summary = {
+      totalPromptTokens: models.reduce((s, m) => s + m.promptTokens, 0),
+      totalCandidatesTokens: models.reduce((s, m) => s + m.candidatesTokens, 0),
+      totalTokens: models.reduce((s, m) => s + m.totalTokens, 0),
+      requestCount: models.reduce((s, m) => s + m.requestCount, 0),
+      estimatedCostUsd: Number(
+        models.reduce((s, m) => s + m.costUsd, 0).toFixed(4)
+      ),
+    };
 
     return res.json({
       month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
       provider,
-      models: [
-        {
-          model: modelName,
-          tokens: totalTokens,
-          costUsd: estimatedCost,
-          usagePercent: 100,
-        },
-      ],
+      source: 'gemini_api_usage_metadata',
+      summary,
+      models,
+      pricingNote:
+        'Token counts come from each Gemini generateContent response (usageMetadata). Costs use published input/output per-1M-token rates (see ai.google.dev/pricing); actual billing may differ.',
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
