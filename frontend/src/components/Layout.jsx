@@ -1,5 +1,6 @@
 import { Outlet, NavLink, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { canAccess } from '../utils/permissions';
 
 const STAGES = [
   { id: 'pre', label: 'Ingest', icon: '↑', desc: 'Upload & Analyse', path: 'wizard' },
@@ -12,6 +13,7 @@ const STAGES = [
 export default function Layout() {
   const { user, logout } = useAuth();
   const { id } = useParams();
+  const canCreateProject = canAccess(user, 'project.create');
 
   return (
     <div className="min-h-screen grid grid-cols-[260px_1fr] grid-rows-[auto_1fr]">
@@ -47,21 +49,23 @@ export default function Layout() {
           <span className="text-lg font-mono">▣</span>
           <span className="font-medium">Dashboard</span>
         </NavLink>
-        <NavLink
-          to="/projects/new"
-          className={({ isActive }) =>
-            `flex items-center gap-3 px-6 py-3 transition border-l-[3px] ${
-              isActive ? 'bg-sage/15 border-sage2 text-sage2' : 'border-transparent hover:bg-white/5'
-            }`
-          }
-        >
-          <span className="text-lg font-mono">+</span>
-          <span className="font-medium">New Project</span>
-        </NavLink>
+        {canCreateProject && (
+          <NavLink
+            to="/projects/new"
+            className={({ isActive }) =>
+              `flex items-center gap-3 px-6 py-3 transition border-l-[3px] ${
+                isActive ? 'bg-sage/15 border-sage2 text-sage2' : 'border-transparent hover:bg-white/5'
+              }`
+            }
+          >
+            <span className="text-lg font-mono">+</span>
+            <span className="font-medium">New Project</span>
+          </NavLink>
+        )}
         {user?.role?.name === 'admin' && (
           <>
             <NavLink
-              to="/admin"
+              to="/admin/users"
               className={({ isActive }) =>
                 `flex items-center gap-3 px-6 py-3 transition border-l-[3px] ${
                   isActive ? 'bg-sage/15 border-sage2 text-sage2' : 'border-transparent hover:bg-white/5'

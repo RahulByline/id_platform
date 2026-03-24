@@ -1,6 +1,7 @@
 import app from './app.js';
 import { config } from './config/index.js';
-import { prisma } from './lib/prisma.js';
+import { endPool } from './lib/db.js';
+import { ensureRolePermissionsColumn } from './lib/ensureSchema.js';
 import fs from 'fs/promises';
 
 async function ensureDirs() {
@@ -10,6 +11,7 @@ async function ensureDirs() {
 
 async function main() {
   await ensureDirs();
+  await ensureRolePermissionsColumn();
   app.listen(config.port, () => {
     console.log(`Server running on http://localhost:${config.port}`);
   });
@@ -17,6 +19,6 @@ async function main() {
 
 main().catch(async (err) => {
   console.error(err);
-  await prisma.$disconnect();
+  await endPool();
   process.exit(1);
 });

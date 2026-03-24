@@ -11,10 +11,7 @@
     "build:backend": "cd backend && npm run build",
     "build:frontend": "cd frontend && npm run build",
     "start": "cd backend && npm start",
-    "db:generate": "cd backend && npx prisma generate",
-    "db:migrate": "cd backend && npx prisma migrate dev",
-    "db:seed": "cd backend && npx prisma db seed",
-    "db:push": "cd backend && npx prisma db push"
+    "db:seed": "cd backend && npm run db:seed"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"

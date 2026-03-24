@@ -4,7 +4,7 @@ import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import fs from 'fs/promises';
 import { config } from '../config/index.js';
-import { prisma } from '../lib/prisma.js';
+import { query, queryOne, execute } from '../lib/db.js';
 import { parseFile } from '../services/fileParserService.js';
 import { logger } from '../utils/logger.js';
 
@@ -36,9 +36,10 @@ const upload = multer({
 
 async function ensureProjectAccess(req, res, next) {
   const projectId = parseInt(req.params.id, 10);
-  const project = await prisma.project.findFirst({
-    where: { id: projectId, createdBy: req.user.id },
-  });
+  const project = await queryOne(
+    `SELECT id FROM Project WHERE id = ? AND created_by = ?`,
+    [projectId, req.user.id]
+  );
   if (!project) {
     return res.status(404).json({ error: 'Project not found' });
   }
@@ -56,43 +57,50 @@ router.post('/', upload.array('files', 20), async (req, res) => {
 
     for (const file of files) {
       const ext = path.extname(file.originalname).toLowerCase();
-      const record = await prisma.uploadedFile.create({
-        data: {
+      const ins = await execute(
+        `INSERT INTO UploadedFile (project_id, original_name, stored_name, file_type, mime_type, file_size, storage_path, upload_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'uploaded')`,
+        [
           projectId,
-          originalName: file.originalname,
-          storedName: path.basename(file.path),
-          fileType: ext,
-          mimeType: file.mimetype,
-          fileSize: file.size,
-          storagePath: file.path,
-          uploadStatus: 'uploaded',
-        },
-      });
+          file.originalname,
+          path.basename(file.path),
+          ext,
+          file.mimetype,
+          file.size,
+          file.path,
+        ]
+      );
+      const record = await queryOne(
+        `SELECT id, project_id AS projectId, original_name AS originalName, stored_name AS storedName,
+                file_type AS fileType, mime_type AS mimeType, file_size AS fileSize, storage_path AS storagePath,
+                extracted_text_path AS extractedTextPath, upload_status AS uploadStatus,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM UploadedFile WHERE id = ?`,
+        [ins.insertId]
+      );
 
       try {
         const chunks = await parseFile(file.path, ext);
         for (let i = 0; i < chunks.length; i++) {
-          await prisma.extractedContent.create({
-            data: {
-              fileId: record.id,
-              sourceLabel: chunks[i].sourceLabel,
-              sourceType: chunks[i].sourceType,
-              sectionReference: chunks[i].sectionReference,
-              extractedText: chunks[i].text,
-              sequenceNo: i,
-            },
-          });
+          await execute(
+            `INSERT INTO ExtractedContent (file_id, source_label, source_type, section_reference, extracted_text, sequence_no)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [
+              record.id,
+              chunks[i].sourceLabel,
+              chunks[i].sourceType,
+              chunks[i].sectionReference,
+              chunks[i].text,
+              i,
+            ]
+          );
         }
-        await prisma.uploadedFile.update({
-          where: { id: record.id },
-          data: { uploadStatus: 'parsed' },
-        });
+        await execute(`UPDATE UploadedFile SET upload_status = 'parsed' WHERE id = ?`, [record.id]);
+        record.uploadStatus = 'parsed';
       } catch (parseErr) {
         logger.warn('Parse error for', file.originalname, parseErr.message);
-        await prisma.uploadedFile.update({
-          where: { id: record.id },
-          data: { uploadStatus: 'parse_failed' },
-        });
+        await execute(`UPDATE UploadedFile SET upload_status = 'parse_failed' WHERE id = ?`, [record.id]);
+        record.uploadStatus = 'parse_failed';
       }
       results.push(record);
     }
@@ -106,10 +114,14 @@ router.post('/', upload.array('files', 20), async (req, res) => {
 router.get('/', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const files = await prisma.uploadedFile.findMany({
-      where: { projectId },
-      orderBy: { createdAt: 'desc' },
-    });
+    const files = await query(
+      `SELECT id, project_id AS projectId, original_name AS originalName, stored_name AS storedName,
+              file_type AS fileType, mime_type AS mimeType, file_size AS fileSize, storage_path AS storagePath,
+              extracted_text_path AS extractedTextPath, upload_status AS uploadStatus,
+              created_at AS createdAt, updated_at AS updatedAt
+       FROM UploadedFile WHERE project_id = ? ORDER BY created_at DESC`,
+      [projectId]
+    );
     return res.json(files);
   } catch (err) {
     return res.status(500).json({ error: err.message });

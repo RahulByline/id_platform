@@ -5,7 +5,15 @@ dotenv.config();
 export const config = {
   port: parseInt(process.env.PORT || '5000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
-  databaseUrl: process.env.DATABASE_URL,
+  /** MySQL — set MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE (and optionally MYSQL_PORT, MYSQL_SSL) */
+  database: {
+    host: process.env.MYSQL_HOST || 'localhost',
+    port: parseInt(process.env.MYSQL_PORT || '3306', 10),
+    user: process.env.MYSQL_USER ?? '',
+    password: process.env.MYSQL_PASSWORD ?? '',
+    database: process.env.MYSQL_DATABASE || process.env.MYSQL_DB || '',
+    ssl: process.env.MYSQL_SSL === 'true' || process.env.MYSQL_SSL === '1' || process.env.MYSQL_SSL === 'require',
+  },
   jwt: {
     accessSecret: process.env.JWT_ACCESS_SECRET || 'change-me-in-production',
     refreshSecret: process.env.JWT_REFRESH_SECRET || 'change-me-in-production',

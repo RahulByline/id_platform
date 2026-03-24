@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { prisma } from '../lib/prisma.js';
+import { queryOne, execute } from '../lib/db.js';
 import { requireRole } from '../middleware/auth.js';
 import { clearCache } from '../services/aiConfigService.js';
 
@@ -14,14 +14,23 @@ function maskApiKey(key) {
 
 router.get('/', async (req, res) => {
   try {
-    let settings = await prisma.aiSettings.findFirst({ orderBy: { id: 'desc' } });
+    let settings = await queryOne(
+      `SELECT id, provider, api_key AS apiKey, model, api_url AS apiUrl, system_prompt AS systemPrompt,
+              include_instructions AS includeInstructions, exclude_instructions AS excludeInstructions,
+              updated_at AS updatedAt, updated_by AS updatedBy
+       FROM AiSettings ORDER BY id DESC LIMIT 1`
+    );
     if (!settings) {
-      settings = await prisma.aiSettings.create({
-        data: {
-          provider: 'gemini',
-          model: 'gemini-1.5-flash',
-        },
-      });
+      const ins = await execute(
+        `INSERT INTO AiSettings (provider, model) VALUES ('gemini', 'gemini-1.5-flash')`
+      );
+      settings = await queryOne(
+        `SELECT id, provider, api_key AS apiKey, model, api_url AS apiUrl, system_prompt AS systemPrompt,
+                include_instructions AS includeInstructions, exclude_instructions AS excludeInstructions,
+                updated_at AS updatedAt, updated_by AS updatedBy
+         FROM AiSettings WHERE id = ?`,
+        [ins.insertId]
+      );
     }
     const { apiKey, ...rest } = settings;
     return res.json({
@@ -46,37 +55,74 @@ router.put('/', async (req, res) => {
       excludeInstructions,
     } = req.body;
 
-    let settings = await prisma.aiSettings.findFirst({ orderBy: { id: 'desc' } });
+    let settings = await queryOne(
+      `SELECT id, provider, api_key AS apiKey, model, api_url AS apiUrl, system_prompt AS systemPrompt,
+              include_instructions AS includeInstructions, exclude_instructions AS excludeInstructions,
+              updated_at AS updatedAt, updated_by AS updatedBy
+       FROM AiSettings ORDER BY id DESC LIMIT 1`
+    );
     if (!settings) {
-      settings = await prisma.aiSettings.create({
-        data: {
-          provider: provider || 'gemini',
-          model: model || 'gemini-1.5-flash',
-          apiKey: apiKey || null,
-          apiUrl: apiUrl || null,
-          systemPrompt: systemPrompt || null,
-          includeInstructions: includeInstructions || null,
-          excludeInstructions: excludeInstructions || null,
-          updatedBy: req.user.id,
-        },
-      });
+      const ins = await execute(
+        `INSERT INTO AiSettings (provider, model, api_key, api_url, system_prompt, include_instructions, exclude_instructions, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          provider || 'gemini',
+          model || 'gemini-1.5-flash',
+          apiKey || null,
+          apiUrl || null,
+          systemPrompt || null,
+          includeInstructions || null,
+          excludeInstructions || null,
+          req.user.id,
+        ]
+      );
+      settings = await queryOne(
+        `SELECT id, provider, api_key AS apiKey, model, api_url AS apiUrl, system_prompt AS systemPrompt,
+                include_instructions AS includeInstructions, exclude_instructions AS excludeInstructions,
+                updated_at AS updatedAt, updated_by AS updatedBy
+         FROM AiSettings WHERE id = ?`,
+        [ins.insertId]
+      );
     } else {
-      const updateData = {
-        updatedBy: req.user.id,
-        ...(provider !== undefined && { provider }),
-        ...(model !== undefined && { model }),
-        ...(apiUrl !== undefined && { apiUrl }),
-        ...(systemPrompt !== undefined && { systemPrompt }),
-        ...(includeInstructions !== undefined && { includeInstructions }),
-        ...(excludeInstructions !== undefined && { excludeInstructions }),
-      };
-      if (apiKey !== undefined && apiKey !== '') {
-        updateData.apiKey = apiKey;
+      const sets = ['updated_by = ?'];
+      const vals = [req.user.id];
+      if (provider !== undefined) {
+        sets.push('provider = ?');
+        vals.push(provider);
       }
-      settings = await prisma.aiSettings.update({
-        where: { id: settings.id },
-        data: updateData,
-      });
+      if (model !== undefined) {
+        sets.push('model = ?');
+        vals.push(model);
+      }
+      if (apiUrl !== undefined) {
+        sets.push('api_url = ?');
+        vals.push(apiUrl);
+      }
+      if (systemPrompt !== undefined) {
+        sets.push('system_prompt = ?');
+        vals.push(systemPrompt);
+      }
+      if (includeInstructions !== undefined) {
+        sets.push('include_instructions = ?');
+        vals.push(includeInstructions);
+      }
+      if (excludeInstructions !== undefined) {
+        sets.push('exclude_instructions = ?');
+        vals.push(excludeInstructions);
+      }
+      if (apiKey !== undefined && apiKey !== '') {
+        sets.push('api_key = ?');
+        vals.push(apiKey);
+      }
+      vals.push(settings.id);
+      await execute(`UPDATE AiSettings SET ${sets.join(', ')} WHERE id = ?`, vals);
+      settings = await queryOne(
+        `SELECT id, provider, api_key AS apiKey, model, api_url AS apiUrl, system_prompt AS systemPrompt,
+                include_instructions AS includeInstructions, exclude_instructions AS excludeInstructions,
+                updated_at AS updatedAt, updated_by AS updatedBy
+         FROM AiSettings WHERE id = ?`,
+        [settings.id]
+      );
     }
     clearCache();
 

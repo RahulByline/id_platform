@@ -1,0 +1,145 @@
+.lfd-content {
+  padding: 28px;
+  background: #f5f3ec;
+  min-height: calc(100vh - 56px);
+}
+
+.lfd-page-header { margin-bottom: 24px; }
+.lfd-page-title { font-size: 26px; font-weight: 500; letter-spacing: -0.02em; margin-bottom: 4px; }
+.lfd-page-sub { font-size: 13px; color: #666; }
+
+.lfd-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.lfd-metric-card,
+.lfd-card {
+  background: #fff;
+  border: 1px solid #e8e3d9;
+  border-radius: 10px;
+}
+
+.lfd-metric-card { padding: 16px; }
+.lfd-metric-label { font-size: 11px; color: #666; letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 8px; }
+.lfd-metric-value { font-size: 24px; font-weight: 500; line-height: 1; }
+.lfd-metric-suffix { font-size: 16px; color: #666; }
+.lfd-metric-change { font-size: 11px; margin-top: 6px; color: #666; }
+.lfd-metric-change.up { color: #2d6a4f; }
+
+.lfd-charts-row {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.lfd-card { padding: 18px; }
+.lfd-card-title { font-size: 13px; font-weight: 500; margin-bottom: 4px; }
+.lfd-card-sub { font-size: 11px; color: #666; margin-bottom: 16px; }
+
+.lfd-chart-wrap { position: relative; height: 160px; }
+.lfd-stage-chart { position: relative; height: 130px; }
+.lfd-legend { display: flex; flex-wrap: wrap; gap: 8px; }
+.lfd-legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: #666; }
+.lfd-legend-dot { width: 8px; height: 8px; border-radius: 2px; }
+
+.lfd-bottom-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.lfd-stack { display: flex; flex-direction: column; gap: 16px; }
+
+.lfd-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.lfd-view-all { font-size: 11px; color: #2d6a4f; text-decoration: none; }
+
+.lfd-project-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e8e3d9;
+  text-decoration: none;
+  color: inherit;
+}
+.lfd-project-row:last-child { border-bottom: none; }
+.lfd-proj-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: #e8f4ee;
+  color: #2d6a4f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.lfd-proj-info { flex: 1; min-width: 0; }
+.lfd-proj-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lfd-proj-stage { font-size: 11px; color: #666; }
+.lfd-progress-wrap { width: 80px; flex-shrink: 0; }
+.lfd-progress-bar { height: 4px; background: #e8e3d9; border-radius: 2px; overflow: hidden; }
+.lfd-progress-fill { height: 100%; border-radius: 2px; background: #2d6a4f; }
+.lfd-prog-pct { font-size: 11px; color: #666; text-align: right; margin-top: 3px; }
+.lfd-delete {
+  border: 1px solid #e8e3d9;
+  background: #fff;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: #666;
+}
+
+.lfd-ai-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid #e8e3d9;
+}
+.lfd-ai-row:last-child { border-bottom: none; }
+.lfd-ai-model { font-size: 13px; font-weight: 500; min-width: 110px; }
+.lfd-ai-usage-bar { flex: 1; height: 5px; background: #e8e3d9; border-radius: 3px; overflow: hidden; }
+.lfd-ai-fill { height: 100%; border-radius: 3px; }
+.lfd-ai-cost { font-size: 12px; color: #666; min-width: 46px; text-align: right; }
+
+.lfd-activity-item {
+  display: flex;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid #e8e3d9;
+}
+.lfd-activity-item:last-child { border-bottom: none; }
+.lfd-act-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #e8f4ee;
+  color: #2d6a4f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.lfd-act-body { flex: 1; min-width: 0; }
+.lfd-act-text { font-size: 12px; line-height: 1.4; }
+.lfd-act-time { font-size: 11px; color: #666; margin-top: 2px; }
+.lfd-empty { font-size: 12px; color: #666; }
+
+@media (max-width: 1200px) {
+  .lfd-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lfd-charts-row, .lfd-bottom-row { grid-template-columns: 1fr; }
+}

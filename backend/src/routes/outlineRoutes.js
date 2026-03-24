@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { prisma } from '../lib/prisma.js';
+import { query, queryOne, execute } from '../lib/db.js';
 import * as aiService from '../services/aiService.js';
 import { logger } from '../utils/logger.js';
 
@@ -7,9 +7,10 @@ const router = Router({ mergeParams: true });
 
 async function ensureProjectAccess(req, res, next) {
   const projectId = parseInt(req.params.id, 10);
-  const project = await prisma.project.findFirst({
-    where: { id: projectId, createdBy: req.user.id },
-  });
+  const project = await queryOne(
+    `SELECT id FROM Project WHERE id = ? AND created_by = ?`,
+    [projectId, req.user.id]
+  );
   if (!project) return res.status(404).json({ error: 'Project not found' });
   req.project = project;
   next();
@@ -17,31 +18,73 @@ async function ensureProjectAccess(req, res, next) {
 
 router.use(ensureProjectAccess);
 
+const MODULE_ROW = `id, project_id AS projectId, module_no AS moduleNo, title, description,
+  learning_objectives_json AS learningObjectivesJson, seat_time_minutes AS seatTimeMinutes,
+  assessment_type AS assessmentType, created_at AS createdAt, updated_at AS updatedAt`;
+
+const TOPIC_ROW = `id, module_id AS moduleId, topic_no AS topicNo, title, key_learning_points_json AS keyLearningPointsJson,
+  suggested_activity AS suggestedActivity, source_reference AS sourceReference, gap_flags_json AS gapFlagsJson,
+  created_at AS createdAt, updated_at AS updatedAt`;
+
+async function loadModulesWithTopics(projectId) {
+  const modules = await query(
+    `SELECT ${MODULE_ROW} FROM Module WHERE project_id = ? ORDER BY module_no ASC`,
+    [projectId]
+  );
+  const mids = modules.map((m) => m.id);
+  if (!mids.length) return modules;
+  const placeholders = mids.map(() => '?').join(',');
+  const topics = await query(
+    `SELECT ${TOPIC_ROW} FROM Topic WHERE module_id IN (${placeholders}) ORDER BY topic_no ASC`,
+    mids
+  );
+  const byMod = new Map();
+  for (const t of topics) {
+    if (!byMod.has(t.moduleId)) byMod.set(t.moduleId, []);
+    byMod.get(t.moduleId).push(t);
+  }
+  for (const m of modules) {
+    m.topics = byMod.get(m.id) || [];
+  }
+  return modules;
+}
+
 router.post('/generate-outline', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
     const [brief, params] = await Promise.all([
-      prisma.contentBrief.findFirst({
-        where: { projectId },
-        orderBy: { versionNo: 'desc' },
-      }),
-      prisma.projectParameter.findFirst({
-        where: { projectId },
-        orderBy: { versionNo: 'desc' },
-      }),
+      queryOne(
+        `SELECT id FROM ContentBrief WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
+        [projectId]
+      ),
+      queryOne(
+        `SELECT id FROM ProjectParameter WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
+        [projectId]
+      ),
     ]);
     if (!brief || !params) {
       return res.status(400).json({ error: 'Content brief and parameters required first' });
     }
+    const briefRow = await queryOne(
+      `SELECT topic_summary AS topicSummary, key_themes_json AS keyThemesJson, complexity_level AS complexityLevel
+       FROM ContentBrief WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
+      [projectId]
+    );
+    const paramsRow = await queryOne(
+      `SELECT target_audience AS targetAudience, training_function AS trainingFunction,
+              learning_objectives_json AS learningObjectivesJson
+       FROM ProjectParameter WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
+      [projectId]
+    );
     const contentBrief = {
-      topicSummary: brief.topicSummary,
-      keyThemesJson: brief.keyThemesJson,
-      complexityLevel: brief.complexityLevel,
+      topicSummary: briefRow.topicSummary,
+      keyThemesJson: briefRow.keyThemesJson,
+      complexityLevel: briefRow.complexityLevel,
     };
     const projectParams = {
-      targetAudience: params.targetAudience,
-      trainingFunction: params.trainingFunction,
-      learningObjectivesJson: params.learningObjectivesJson,
+      targetAudience: paramsRow.targetAudience,
+      trainingFunction: paramsRow.trainingFunction,
+      learningObjectivesJson: paramsRow.learningObjectivesJson,
     };
     const moduleCount = Math.min(8, Math.max(2, parseInt(req.body?.moduleCount, 10) || 4));
     const prompt = aiService.buildContentOutlinePrompt(contentBrief, projectParams, moduleCount);
@@ -59,51 +102,45 @@ router.post('/generate-outline', async (req, res) => {
     }
 
     const modulesData = Array.isArray(json?.modules) ? json.modules : [];
-    await prisma.module.deleteMany({ where: { projectId } });
+    await execute(`DELETE FROM Module WHERE project_id = ?`, [projectId]);
 
     for (const m of modulesData) {
-      const module = await prisma.module.create({
-        data: {
+      const ins = await execute(
+        `INSERT INTO Module (project_id, module_no, title, description, learning_objectives_json, seat_time_minutes, assessment_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
           projectId,
-          moduleNo: m.moduleNo || 1,
-          title: m.title || 'Untitled',
-          description: m.description,
-          learningObjectivesJson: m.learningObjectives
-            ? JSON.stringify(m.learningObjectives)
-            : null,
-          seatTimeMinutes: m.seatTimeMinutes,
-          assessmentType: m.assessmentType,
-        },
-      });
+          m.moduleNo || 1,
+          m.title || 'Untitled',
+          m.description ?? null,
+          m.learningObjectives ? JSON.stringify(m.learningObjectives) : null,
+          m.seatTimeMinutes ?? null,
+          m.assessmentType ?? null,
+        ]
+      );
+      const moduleId = ins.insertId;
       const topics = m.topics || [];
       for (let i = 0; i < topics.length; i++) {
         const t = topics[i];
-        await prisma.topic.create({
-          data: {
-            moduleId: module.id,
-            topicNo: t.topicNo ?? i + 1,
-            title: t.title || 'Untitled',
-            keyLearningPointsJson: t.keyLearningPoints
-              ? JSON.stringify(t.keyLearningPoints)
-              : null,
-            suggestedActivity: t.suggestedActivity,
-            sourceReference: t.sourceReference,
-            gapFlagsJson: t.gapFlag ? JSON.stringify([t.gapFlag]) : null,
-          },
-        });
+        await execute(
+          `INSERT INTO Topic (module_id, topic_no, title, key_learning_points_json, suggested_activity, source_reference, gap_flags_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            moduleId,
+            t.topicNo ?? i + 1,
+            t.title || 'Untitled',
+            t.keyLearningPoints ? JSON.stringify(t.keyLearningPoints) : null,
+            t.suggestedActivity ?? null,
+            t.sourceReference ?? null,
+            t.gapFlag ? JSON.stringify([t.gapFlag]) : null,
+          ]
+        );
       }
     }
 
-    await prisma.project.update({
-      where: { id: projectId },
-      data: { currentStage: 'stage2' },
-    });
+    await execute(`UPDATE Project SET current_stage = 'stage2' WHERE id = ?`, [projectId]);
 
-    const modules = await prisma.module.findMany({
-      where: { projectId },
-      include: { topics: true },
-      orderBy: { moduleNo: 'asc' },
-    });
+    const modules = await loadModulesWithTopics(projectId);
     return res.json({ modules });
   } catch (err) {
     logger.error('Outline generation error:', err.message);
@@ -114,11 +151,7 @@ router.post('/generate-outline', async (req, res) => {
 router.get('/outline', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const modules = await prisma.module.findMany({
-      where: { projectId },
-      include: { topics: true },
-      orderBy: { moduleNo: 'asc' },
-    });
+    const modules = await loadModulesWithTopics(projectId);
     return res.json({ modules });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -129,19 +162,31 @@ router.put('/outline/module/:moduleId', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
     const moduleId = parseInt(req.params.moduleId, 10);
-    const module = await prisma.module.findFirst({
-      where: { id: moduleId, projectId },
-    });
+    const module = await queryOne(
+      `SELECT id FROM Module WHERE id = ? AND project_id = ?`,
+      [moduleId, projectId]
+    );
     if (!module) return res.status(404).json({ error: 'Module not found' });
     const { title, description, seatTimeMinutes } = req.body;
-    const updated = await prisma.module.update({
-      where: { id: moduleId },
-      data: {
-        ...(title !== undefined && { title }),
-        ...(description !== undefined && { description }),
-        ...(seatTimeMinutes !== undefined && { seatTimeMinutes }),
-      },
-    });
+    const sets = [];
+    const vals = [];
+    if (title !== undefined) {
+      sets.push('title = ?');
+      vals.push(title);
+    }
+    if (description !== undefined) {
+      sets.push('description = ?');
+      vals.push(description);
+    }
+    if (seatTimeMinutes !== undefined) {
+      sets.push('seat_time_minutes = ?');
+      vals.push(seatTimeMinutes);
+    }
+    if (sets.length) {
+      vals.push(moduleId);
+      await execute(`UPDATE Module SET ${sets.join(', ')} WHERE id = ?`, vals);
+    }
+    const updated = await queryOne(`SELECT ${MODULE_ROW} FROM Module WHERE id = ?`, [moduleId]);
     return res.json(updated);
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -152,9 +197,12 @@ router.put('/outline/topic/:topicId', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
     const topicId = parseInt(req.params.topicId, 10);
-    const topic = await prisma.topic.findFirst({
-      where: { id: topicId, module: { projectId } },
-    });
+    const topic = await queryOne(
+      `SELECT t.id FROM Topic t
+       INNER JOIN Module m ON m.id = t.module_id
+       WHERE t.id = ? AND m.project_id = ?`,
+      [topicId, projectId]
+    );
     if (!topic) return res.status(404).json({ error: 'Topic not found' });
     const { title, keyLearningPoints } = req.body;
     let keyLearningPointsJson;
@@ -166,13 +214,21 @@ router.put('/outline/topic/:topicId', async (req, res) => {
           : [];
       keyLearningPointsJson = JSON.stringify(points);
     }
-    const data = {};
-    if (title !== undefined) data.title = title;
-    if (keyLearningPointsJson !== undefined) data.keyLearningPointsJson = keyLearningPointsJson;
-    const updated = await prisma.topic.update({
-      where: { id: topicId },
-      data,
-    });
+    const sets = [];
+    const vals = [];
+    if (title !== undefined) {
+      sets.push('title = ?');
+      vals.push(title);
+    }
+    if (keyLearningPointsJson !== undefined) {
+      sets.push('key_learning_points_json = ?');
+      vals.push(keyLearningPointsJson);
+    }
+    if (sets.length) {
+      vals.push(topicId);
+      await execute(`UPDATE Topic SET ${sets.join(', ')} WHERE id = ?`, vals);
+    }
+    const updated = await queryOne(`SELECT ${TOPIC_ROW} FROM Topic WHERE id = ?`, [topicId]);
     return res.json(updated);
   } catch (err) {
     return res.status(500).json({ error: err.message });

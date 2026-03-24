@@ -352,141 +352,32 @@ export async function exportMockupsPptx(specs, projectTitle, branding = {}) {
 
   for (const s of specs) {
     const screen = s.screen || {};
-    const ost = stripHtml(screen.ostText || '');
-    const ostLines = ost.split('\n').filter(Boolean);
+    const st = String(screen.screenType || s.screenType || '').toLowerCase();
+    const isTitleSlide = st.includes('intro') || st.includes('title');
     const screenTitle = screen.screenTitle ?? s.screenTitle ?? 'Slide';
-    const headerTitle = projectTitle || 'Course Title';
-
+    const headerTitle = projectTitle || screen?.module?.title || 'Course Title';
     const slide = pptx.addSlide();
-
-    // Header bar (accent) - full width, ~0.5" height
-    slide.addShape(pptx.ShapeType.rect, {
-      x: 0,
-      y: 0,
-      w: '100%',
-      h: 0.5,
-      fill: { color: accent },
-    });
-    slide.addText(headerTitle, {
-      x: 0.3,
-      y: 0.1,
-      w: 7,
-      h: 0.35,
-      fontSize: 18,
-      bold: true,
-      color: headerColor,
-      valign: 'middle',
-    });
-
-    // Icon bar (primary) - right side of header
-    slide.addShape(pptx.ShapeType.rect, {
-      x: 9.2,
-      y: 0,
-      w: 0.8,
-      h: 0.5,
-      fill: { color: primary },
-    });
-    slide.addText('🔊 CC 🏠', {
-      x: 9.3,
-      y: 0.12,
-      w: 0.6,
-      h: 0.3,
-      fontSize: 10,
-      color: 'FFFFFF',
-      align: 'center',
-    });
-
-    // Content area - left column (text)
-    const contentText = ostLines.length > 0 ? ostLines.join('\n') : 'No content';
-    slide.addText(contentText, {
-      x: 0.5,
-      y: 0.7,
-      w: 5,
-      h: 3.5,
-      fontSize: 14,
-      color: textColor,
-      valign: 'top',
-    });
-
-    // Slide title in content area
-    slide.addText(screenTitle, {
-      x: 0.5,
-      y: 0.55,
-      w: 5,
-      h: 0.4,
-      fontSize: 16,
-      bold: true,
-      color: headerColor,
-    });
-
-    // Image placeholder - circular (ellipse) on right, primary border
-    slide.addShape(pptx.ShapeType.ellipse, {
-      x: 6,
-      y: 1.2,
-      w: 3.5,
-      h: 3.5,
-      fill: { color: 'F8F8F8' },
-      line: { color: primary, pt: 2 },
-    });
-    slide.addText('Image\n800×450px', {
-      x: 6.2,
-      y: 2.4,
-      w: 3.1,
-      h: 0.8,
-      fontSize: 12,
-      color: '999999',
-      align: 'center',
-      valign: 'middle',
-    });
-
-    // Footer bar - primary border line
-    slide.addShape(pptx.ShapeType.rect, {
-      x: 0,
-      y: 5.4,
-      w: '100%',
-      h: 0.02,
-      fill: { color: primary },
-    });
-
-    // BACK and NEXT buttons (pill-shaped)
-    slide.addShape(pptx.ShapeType.roundRect, {
-      x: 0.5,
-      y: 5.5,
-      w: 1,
-      h: 0.35,
-      fill: { color: primary },
-      rectRadius: 0.2,
-    });
-    slide.addText('BACK', {
-      x: 0.5,
-      y: 5.52,
-      w: 1,
-      h: 0.3,
-      fontSize: 11,
-      bold: true,
-      color: 'FFFFFF',
-      align: 'center',
-      valign: 'middle',
-    });
-    slide.addShape(pptx.ShapeType.roundRect, {
-      x: 8.5,
-      y: 5.5,
-      w: 1,
-      h: 0.35,
-      fill: { color: secondary },
-      rectRadius: 0.2,
-    });
-    slide.addText('NEXT', {
-      x: 8.5,
-      y: 5.52,
-      w: 1,
-      h: 0.3,
-      fontSize: 11,
-      bold: true,
-      color: 'FFFFFF',
-      align: 'center',
-      valign: 'middle',
-    });
+    if (isTitleSlide) {
+      drawPptTitleSlide(slide, {
+        pptx,
+        screenTitle,
+        accent,
+        secondary,
+        headerColor,
+      });
+    } else {
+      drawPptContentSlide(slide, {
+        pptx,
+        screen,
+        screenTitle,
+        headerTitle,
+        primary,
+        secondary,
+        accent,
+        headerColor,
+        textColor,
+      });
+    }
   }
 
   const filename = `Mockups_${sanitizeFilename(projectTitle)}_${uuidv4().slice(0, 8)}.pptx`;
@@ -495,6 +386,249 @@ export async function exportMockupsPptx(specs, projectTitle, branding = {}) {
   await fs.writeFile(filePath, buffer);
 
   return { filePath, filename };
+}
+
+function buildSlideBodyText(rawText, screenTitle) {
+  const lines = String(rawText || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const normalizedTitle = String(screenTitle || '').trim().toLowerCase();
+  const filtered = lines.filter((line, index) => {
+    if (index > 3) return true;
+    return line.toLowerCase() !== normalizedTitle;
+  });
+
+  const safeText = filtered.join('\n') || 'No content';
+  const clipped = safeText.length > 1400 ? `${safeText.slice(0, 1397)}...` : safeText;
+  const len = clipped.length;
+  let fontSize = 14;
+  if (len > 450) fontSize = 13;
+  if (len > 700) fontSize = 12;
+  if (len > 950) fontSize = 11;
+  if (len > 1200) fontSize = 10;
+  return { bodyText: clipped, fontSize };
+}
+
+function drawPptTitleSlide(slide, theme) {
+  const { pptx, screenTitle, accent, secondary, headerColor } = theme;
+
+  // Use ellipse (not rounded-rect) to match preview's organic curved shape.
+  slide.addShape(pptx.ShapeType.ellipse, {
+    x: 0.16,
+    y: 0.22,
+    w: 5.30,
+    h: 5.10,
+    fill: { color: accent },
+    line: { color: accent, pt: 0 },
+  });
+
+  slide.addText(screenTitle, {
+    x: 0.35,
+    y: 2.7,
+    w: 4.5,
+    h: 1.1,
+    fontSize: 20,
+    bold: true,
+    color: headerColor,
+    fit: 'shrink',
+    valign: 'mid',
+  });
+
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 6.1,
+    y: 1.9,
+    w: 3.3,
+    h: 2.0,
+    rectRadius: 0.03,
+    fill: { color: 'FFFFFF', transparency: 0 },
+    line: { color: 'D8D8D8', pt: 1 },
+  });
+  slide.addText('Featured Image', {
+    x: 6.1,
+    y: 2.9,
+    w: 3.3,
+    h: 0.25,
+    fontSize: 10,
+    color: '8A8A8A',
+    align: 'center',
+  });
+
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 8.65,
+    y: 5.02,
+    w: 1.25,
+    h: 0.23,
+    rectRadius: 0.08,
+    fill: { color: accent },
+    line: { color: accent, pt: 0 },
+  });
+  slide.addText('Select START to begin', {
+    x: 8.65,
+    y: 5.055,
+    w: 1.25,
+    h: 0.16,
+    fontSize: 7.5,
+    bold: true,
+    color: headerColor,
+    align: 'center',
+  });
+
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 9.12,
+    y: 5.30,
+    w: 0.78,
+    h: 0.28,
+    rectRadius: 0.08,
+    fill: { color: secondary },
+    line: { color: secondary, pt: 0 },
+  });
+  slide.addText('START', {
+    x: 9.12,
+    y: 5.36,
+    w: 0.78,
+    h: 0.14,
+    fontSize: 9,
+    bold: true,
+    color: 'FFFFFF',
+    align: 'center',
+  });
+}
+
+function drawPptContentSlide(slide, theme) {
+  const { pptx, screen, screenTitle, headerTitle, primary, secondary, accent, headerColor, textColor } = theme;
+  const ost = stripHtml(screen.ostText || '');
+  const { bodyText, fontSize } = buildSlideBodyText(ost, screenTitle);
+
+  slide.addShape(pptx.ShapeType.rect, {
+    x: 0.2,
+    y: 0.2,
+    w: 9.0,
+    h: 0.46,
+    fill: { color: accent },
+    line: { color: accent, pt: 0 },
+  });
+  slide.addText(headerTitle, {
+    x: 0.35,
+    y: 0.28,
+    w: 8.4,
+    h: 0.26,
+    fontSize: 15,
+    bold: true,
+    color: headerColor,
+    fit: 'shrink',
+    valign: 'mid',
+  });
+  slide.addShape(pptx.ShapeType.rect, {
+    x: 9.2,
+    y: 0.2,
+    w: 0.7,
+    h: 0.46,
+    fill: { color: primary },
+    line: { color: primary, pt: 0 },
+  });
+  slide.addText('CC', {
+    x: 9.2,
+    y: 0.33,
+    w: 0.7,
+    h: 0.16,
+    fontSize: 9,
+    bold: true,
+    color: 'FFFFFF',
+    align: 'center',
+  });
+
+  slide.addText(screenTitle, {
+    x: 0.45,
+    y: 0.86,
+    w: 4.9,
+    h: 0.44,
+    fontSize: 17,
+    bold: true,
+    color: headerColor,
+    fit: 'shrink',
+  });
+  slide.addText(bodyText, {
+    x: 0.45,
+    y: 1.35,
+    w: 4.9,
+    h: 3.55,
+    fontSize,
+    color: textColor,
+    breakLine: true,
+    fit: 'shrink',
+    valign: 'top',
+    margin: 0.04,
+    lineSpacingMultiple: 1.04,
+  });
+
+  slide.addShape(pptx.ShapeType.ellipse, {
+    x: 6.0,
+    y: 1.25,
+    w: 3.45,
+    h: 3.45,
+    fill: { color: 'FFFFFF' },
+    line: { color: primary, pt: 2 },
+  });
+  slide.addText('Image\n800x450px', {
+    x: 6.2,
+    y: 2.58,
+    w: 3.05,
+    h: 0.7,
+    fontSize: 11,
+    color: '999999',
+    align: 'center',
+    valign: 'mid',
+  });
+
+  slide.addShape(pptx.ShapeType.rect, {
+    x: 0.2,
+    y: 5.18,
+    w: 9.7,
+    h: 0.02,
+    fill: { color: primary },
+    line: { color: primary, pt: 0 },
+  });
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 0.55,
+    y: 5.28,
+    w: 1.0,
+    h: 0.26,
+    rectRadius: 0.09,
+    fill: { color: primary },
+    line: { color: primary, pt: 0 },
+  });
+  slide.addText('BACK', {
+    x: 0.55,
+    y: 5.35,
+    w: 1.0,
+    h: 0.12,
+    fontSize: 9,
+    bold: true,
+    color: 'FFFFFF',
+    align: 'center',
+  });
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 8.85,
+    y: 5.28,
+    w: 1.0,
+    h: 0.26,
+    rectRadius: 0.09,
+    fill: { color: secondary },
+    line: { color: secondary, pt: 0 },
+  });
+  slide.addText('NEXT', {
+    x: 8.85,
+    y: 5.35,
+    w: 1.0,
+    h: 0.12,
+    fontSize: 9,
+    bold: true,
+    color: 'FFFFFF',
+    align: 'center',
+  });
 }
 
 function createHeaderCell(text) {
