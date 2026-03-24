@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LearnForge — Sign In</title>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --cream: #F0EDE6;
+    --dark: #1A1A18;
+    --accent: #2D5A3D;
+    --accent-light: #3D7A54;
+    --accent-dim: #1F4029;
+    --accent-faint: rgba(45,90,61,0.12);
+    --forest: #2D5A3D;
+    --forest-light: #3D7A54;
+    --forest-dim: #1F4029;
+    --rust: #2D5A3D;
+    --sand: #A8C4B0;
+    --white: #FAFAF8;
+    --muted: #8A8678;
+    --border: #DDD9D0;
+    --input-bg: #F7F4EF;
+    --error: #C0392B;
+  }
+
+  html, body {
+    height: 100%;
+    font-family: 'DM Sans', sans-serif;
+    background: var(--cream);
+    color: var(--dark);
+    overflow: hidden;
+  }
+
+  /* Animated background grid */
+  .bg-canvas {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+  }
+
+  .bg-canvas::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(180,170,155,0.18) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(180,170,155,0.18) 1px, transparent 1px);
+    background-size: 48px 48px;
+    animation: gridDrift 30s linear infinite;
+  }
+
+  @keyframes gridDrift {
+    0% { transform: translate(0, 0); }
+    100% { transform: translate(48px, 48px); }
+  }
+
+  /* Floating storyboard cards in background */
+  .float-card {
+    position: absolute;
+    border-radius: 10px;
+    background: var(--white);
+    border: 1px solid var(--border);
+    opacity: 0;
+    animation: floatUp 20s ease-in-out infinite;
+    box-shadow: 0 4px 24px rgba(0,0,0,0.06);
+    overflow: hidden;
+  }
+
+  .float-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(135deg, transparent 60%, rgba(45,90,61,0.06));
+  }
+
+  .card-lines {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .card-line {
+    height: 5px;
+    border-radius: 3px;
+    background: var(--border);
+  }
+  .card-line.short { width: 55%; }
+  .card-line.xshort { width: 35%; background: rgba(45,90,61,0.25); }
+  .card-img {
+    width: 100%;
+    height: 60px;
+    background: linear-gradient(135deg, #e8e2d9, #d9d0c4);
+    border-radius: 5px;
+    margin-bottom: 8px;
+    position: relative;
+    overflow: hidden;
+  }
+  .card-img::after {
+    content: '';
+    position: absolute;
+    bottom: 8px; left: 10px; right: 10px;
+    height: 2px;
+    background: rgba(45,90,61,0.2);
+    border-radius: 2px;
+  }
+
+  .fc1 { width: 140px; top: 12%; left: 5%; animation-delay: 0s; animation-duration: 22s; }
+  .fc2 { width: 110px; top: 60%; left: 2%; animation-delay: 5s; animation-duration: 18s; }
+  .fc3 { width: 155px; top: 25%; right: 4%; animation-delay: 2s; animation-duration: 25s; }
+  .fc4 { width: 120px; top: 68%; right: 6%; animation-delay: 8s; animation-duration: 20s; }
+  .fc5 { width: 130px; top: 80%; left: 18%; animation-delay: 3s; animation-duration: 23s; }
+  .fc6 { width: 100px; top: 8%; right: 22%; animation-delay: 11s; animation-duration: 19s; }
+
+  @keyframes floatUp {
+    0%   { opacity: 0; transform: translateY(20px) rotate(-1deg); }
+    10%  { opacity: 0.7; }
+    50%  { opacity: 0.7; transform: translateY(-12px) rotate(1deg); }
+    90%  { opacity: 0.7; }
+    100% { opacity: 0; transform: translateY(-30px) rotate(-1deg); }
+  }
+
+  /* Decorative blobs */
+  .blob {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(80px);
+    opacity: 0.25;
+    animation: blobPulse 8s ease-in-out infinite alternate;
+  }
+  .blob-rust { width: 420px; height: 420px; background: var(--forest-light); top: -80px; left: -100px; }
+  .blob-forest { width: 300px; height: 300px; background: var(--forest-dim); bottom: -60px; right: -80px; animation-delay: 3s; }
+  @keyframes blobPulse {
+    from { transform: scale(1) rotate(0deg); }
+    to   { transform: scale(1.1) rotate(8deg); }
+  }
+
+  /* Main layout */
+  .page {
+    position: relative;
+    z-index: 1;
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 1fr 480px 1fr;
+    grid-template-rows: 1fr;
+    place-items: center;
+  }
+
+  /* Left panel — tagline */
+  .left-panel {
+    padding: 60px;
+    align-self: center;
+    animation: slideIn 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateX(-30px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+
+  .left-panel .eyebrow {
+    font-size: 10px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 20px;
+    font-weight: 500;
+  }
+
+  .left-panel h2 {
+    font-family: 'Playfair Display', serif;
+    font-size: 38px;
+    line-height: 1.2;
+    color: var(--dark);
+    margin-bottom: 20px;
+    max-width: 320px;
+  }
+  .left-panel h2 em {
+    font-style: italic;
+    color: var(--forest-light);
+  }
+
+  .left-panel p {
+    font-size: 14px;
+    color: var(--muted);
+    line-height: 1.7;
+    max-width: 280px;
+  }
+
+  .feature-pills {
+    margin-top: 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--dark);
+    opacity: 0;
+    animation: pillIn 0.5s ease both;
+  }
+  .pill:nth-child(1) { animation-delay: 0.4s; }
+  .pill:nth-child(2) { animation-delay: 0.55s; }
+  .pill:nth-child(3) { animation-delay: 0.7s; }
+
+  @keyframes pillIn {
+    from { opacity: 0; transform: translateX(-12px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+
+  .pill-dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .pill-dot.rust   { background: var(--rust); }
+  .pill-dot.forest { background: var(--forest); }
+  .pill-dot.sand   { background: var(--sand); }
+
+  /* Login card */
+  .login-card {
+    background: var(--white);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 44px 40px;
+    width: 100%;
+    box-shadow:
+      0 2px 4px rgba(0,0,0,0.04),
+      0 12px 40px rgba(0,0,0,0.08),
+      0 0 0 1px rgba(255,255,255,0.7) inset;
+    animation: cardReveal 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+  }
+
+  @keyframes cardReveal {
+    from { opacity: 0; transform: translateY(24px) scale(0.97); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* Logo */
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 32px;
+  }
+  .logo-mark {
+    width: 32px; height: 32px;
+    background: var(--dark);
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    position: relative;
+    overflow: hidden;
+  }
+  .logo-mark::before {
+    content: '';
+    position: absolute;
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--forest-light);
+    top: 7px; left: 7px;
+  }
+  .logo-mark::after {
+    content: '';
+    position: absolute;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--forest);
+    bottom: 7px; right: 7px;
+  }
+  .logo-text {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .logo-learn {
+    font-family: 'Playfair Display', serif;
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--dark);
+    letter-spacing: -0.02em;
+  }
+  .logo-forge {
+    font-family: 'DM Sans', sans-serif;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--forest-light);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* Heading */
+  .card-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 26px;
+    font-weight: 500;
+    color: var(--dark);
+    margin-bottom: 6px;
+    letter-spacing: -0.02em;
+  }
+  .card-subtitle {
+    font-size: 13px;
+    color: var(--muted);
+    margin-bottom: 32px;
+    line-height: 1.5;
+  }
+
+  /* Form */
+  .form-group {
+    margin-bottom: 18px;
+  }
+
+  label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+
+  .input-wrap {
+    position: relative;
+  }
+
+  input[type="email"],
+  input[type="password"],
+  input[type="text"] {
+    width: 100%;
+    padding: 13px 16px;
+    background: var(--input-bg);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    color: var(--dark);
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+  }
+
+  input:focus {
+    border-color: var(--forest);
+    background: var(--white);
+    box-shadow: 0 0 0 3px rgba(45,90,61,0.1);
+  }
+
+  input::placeholder { color: #B8B2A8; }
+
+  .input-icon {
+    position: absolute;
+    right: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    cursor: pointer;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    transition: color 0.2s;
+    background: none;
+    border: none;
+    padding: 2px;
+  }
+  .input-icon:hover { color: var(--dark); }
+
+  /* Options row */
+  .options-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 24px;
+    margin-top: 4px;
+  }
+
+  .remember {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--muted);
+    user-select: none;
+  }
+
+  .remember input[type="checkbox"] {
+    width: 16px; height: 16px;
+    border-radius: 4px;
+    border: 1.5px solid var(--border);
+    accent-color: var(--forest);
+    cursor: pointer;
+    padding: 0;
+    background: var(--white);
+  }
+
+  .forgot-link {
+    font-size: 13px;
+    color: var(--forest-light);
+    text-decoration: none;
+    font-weight: 500;
+    transition: opacity 0.2s;
+  }
+  .forgot-link:hover { opacity: 0.7; }
+
+  /* CTA */
+  .btn-signin {
+    width: 100%;
+    padding: 15px;
+    background: var(--forest);
+    color: var(--white);
+    border: none;
+    border-radius: 10px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+
+  .btn-signin::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(135deg, rgba(255,255,255,0.06) 0%, transparent 50%);
+    pointer-events: none;
+  }
+
+  .btn-signin::after {
+    content: '';
+    position: absolute;
+    width: 100%; height: 100%;
+    top: 0; left: -100%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent);
+    transition: left 0.4s;
+  }
+
+  .btn-signin:hover { transform: translateY(-1px); box-shadow: 0 6px 24px rgba(45,90,61,0.4); }
+  .btn-signin:hover::after { left: 100%; }
+  .btn-signin:active { transform: translateY(0); }
+
+  /* Divider */
+  .divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 20px 0;
+  }
+  .divider-line { flex: 1; height: 1px; background: var(--border); }
+  .divider-text { font-size: 11px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
+
+  /* SSO button */
+  .btn-sso {
+    width: 100%;
+    padding: 13px;
+    background: transparent;
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    color: var(--dark);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    transition: background 0.2s, border-color 0.2s;
+  }
+  .btn-sso:hover { background: var(--input-bg); border-color: var(--sand); }
+
+  .sso-icon {
+    width: 18px; height: 18px;
+    background: linear-gradient(135deg, #4285F4, #34A853, #FBBC05, #EA4335);
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  /* Register */
+  .register-row {
+    text-align: center;
+    margin-top: 24px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .register-link {
+    color: var(--forest-light);
+    text-decoration: none;
+    font-weight: 500;
+    transition: opacity 0.2s;
+  }
+  .register-link:hover { opacity: 0.7; }
+
+  /* Right panel — decorative storyboard preview */
+  .right-panel {
+    padding: 60px;
+    align-self: center;
+    animation: slideInRight 0.8s cubic-bezier(0.22, 1, 0.36, 1) 0.2s both;
+  }
+  @keyframes slideInRight {
+    from { opacity: 0; transform: translateX(30px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+
+  .storyboard-preview {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    max-width: 240px;
+  }
+
+  .sb-card {
+    background: var(--white);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.05);
+    animation: sbFloat 4s ease-in-out infinite alternate;
+  }
+  .sb-card:nth-child(2) { animation-delay: 0.5s; animation-duration: 5s; }
+  .sb-card:nth-child(3) { animation-delay: 1s; animation-duration: 4.5s; }
+  .sb-card:nth-child(4) { animation-delay: 1.5s; animation-duration: 5.5s; }
+
+  @keyframes sbFloat {
+    from { transform: translateY(0px); }
+    to   { transform: translateY(-6px); }
+  }
+
+  .sb-thumb {
+    width: 100%;
+    aspect-ratio: 4/3;
+    border-radius: 6px;
+    margin-bottom: 8px;
+  }
+  .sb-thumb-1 { background: linear-gradient(135deg, #d0e0d8, #a8c8b8); }
+  .sb-thumb-2 { background: linear-gradient(135deg, #c8d8d0, #9bbfb0); }
+  .sb-thumb-3 { background: linear-gradient(135deg, #ccddd5, #a0c4b4); }
+  .sb-thumb-4 { background: linear-gradient(135deg, #ccd0d8, #9aa8bf); }
+
+  .sb-label {
+    height: 4px; border-radius: 2px;
+    background: var(--border);
+    margin-bottom: 5px;
+  }
+  .sb-label.short { width: 60%; }
+  .sb-label.accent { background: rgba(45,90,61,0.3); width: 40%; }
+
+  .preview-caption {
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    margin-top: 16px;
+  }
+
+  /* Error shake */
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-6px); }
+    40% { transform: translateX(6px); }
+    60% { transform: translateX(-4px); }
+    80% { transform: translateX(4px); }
+  }
+  .shake { animation: shake 0.4s ease; }
+
+  .error-msg {
+    font-size: 12px;
+    color: var(--error);
+    margin-top: 6px;
+    display: none;
+  }
+
+  /* Loading state */
+  .btn-signin.loading { pointer-events: none; opacity: 0.85; }
+  .btn-signin .btn-text { transition: opacity 0.2s; }
+  .btn-signin .btn-loader {
+    display: none;
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+  }
+  .btn-signin.loading .btn-text { opacity: 0; }
+  .btn-signin.loading .btn-loader { display: block; }
+
+  .spinner {
+    width: 20px; height: 20px;
+    border: 2px solid rgba(255,255,255,0.3);
+    border-top-color: white;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  @media (max-width: 1000px) {
+    .left-panel, .right-panel { display: none; }
+    .page { grid-template-columns: 1fr; padding: 24px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Background -->
+<div class="bg-canvas">
+  <div class="blob blob-rust"></div>
+  <div class="blob blob-forest"></div>
+
+  <!-- Floating storyboard cards -->
+  <div class="float-card fc1">
+    <div class="card-lines">
+      <div class="card-img"></div>
+      <div class="card-line"></div>
+      <div class="card-line short"></div>
+      <div class="card-line xshort"></div>
+    </div>
+  </div>
+  <div class="float-card fc2">
+    <div class="card-lines">
+      <div class="card-img"></div>
+      <div class="card-line short"></div>
+      <div class="card-line xshort"></div>
+    </div>
+  </div>
+  <div class="float-card fc3">
+    <div class="card-lines">
+      <div class="card-img"></div>
+      <div class="card-line"></div>
+      <div class="card-line short"></div>
+      <div class="card-line xshort"></div>
+    </div>
+  </div>
+  <div class="float-card fc4">
+    <div class="card-lines">
+      <div class="card-img"></div>
+      <div class="card-line short"></div>
+      <div class="card-line"></div>
+    </div>
+  </div>
+  <div class="float-card fc5">
+    <div class="card-lines">
+      <div class="card-img"></div>
+      <div class="card-line xshort"></div>
+      <div class="card-line"></div>
+    </div>
+  </div>
+  <div class="float-card fc6">
+    <div class="card-lines">
+      <div class="card-img"></div>
+      <div class="card-line short"></div>
+      <div class="card-line xshort"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Page -->
+<div class="page">
+
+  <!-- Left panel -->
+  <div class="left-panel">
+    <div class="eyebrow">For Instructional Designers</div>
+    <h2>Where great <em>learning</em> stories begin.</h2>
+    <p>Build storyboards, design learning flows, and craft immersive experiences — all in one intelligent workspace.</p>
+    <div class="feature-pills">
+      <div class="pill"><span class="pill-dot rust"></span> AI-powered storyboarding</div>
+      <div class="pill"><span class="pill-dot forest"></span> Collaborative course design</div>
+      <div class="pill"><span class="pill-dot sand"></span> Rapid prototyping tools</div>
+    </div>
+  </div>
+
+  <!-- Login card -->
+  <div class="login-card">
+
+    <!-- Logo -->
+    <div class="logo">
+      <div class="logo-mark"></div>
+      <div class="logo-text">
+        <span class="logo-learn">Learn</span>
+        <span class="logo-forge">Forge</span>
+      </div>
+    </div>
+
+    <div class="card-title">Welcome back</div>
+    <div class="card-subtitle">Sign in to your instructional workspace</div>
+
+    <!-- Email -->
+    <div class="form-group">
+      <label for="email">Email Address</label>
+      <div class="input-wrap">
+        <input type="email" id="email" placeholder="you@organization.com" autocomplete="email">
+      </div>
+      <div class="error-msg" id="email-error">Please enter a valid email address.</div>
+    </div>
+
+    <!-- Password -->
+    <div class="form-group">
+      <label for="password">Password</label>
+      <div class="input-wrap">
+        <input type="password" id="password" placeholder="••••••••••" autocomplete="current-password">
+        <button class="input-icon" id="toggle-pw" aria-label="Toggle password visibility" tabindex="-1">
+          <svg id="eye-open" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+          <svg id="eye-closed" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" style="display:none">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+            <line x1="1" y1="1" x2="23" y2="23"/>
+          </svg>
+        </button>
+      </div>
+      <div class="error-msg" id="pw-error">Password must be at least 8 characters.</div>
+    </div>
+
+    <!-- Remember / Forgot -->
+    <div class="options-row">
+      <label class="remember">
+        <input type="checkbox" id="remember"> Keep me signed in
+      </label>
+      <a href="#" class="forgot-link">Forgot password?</a>
+    </div>
+
+    <!-- Sign in button -->
+    <button class="btn-signin" id="signin-btn">
+      <span class="btn-text">Sign in</span>
+      <span class="btn-loader"><div class="spinner"></div></span>
+    </button>
+
+    <!-- Divider -->
+    <div class="divider">
+      <div class="divider-line"></div>
+      <span class="divider-text">or continue with</span>
+      <div class="divider-line"></div>
+    </div>
+
+    <!-- SSO -->
+    <button class="btn-sso">
+      <div class="sso-icon"></div>
+      Sign in with Google Workspace
+    </button>
+
+    <!-- Register -->
+    <div class="register-row">
+      New to LearnForge? <a href="#" class="register-link">Create an account →</a>
+    </div>
+
+  </div>
+
+  <!-- Right panel — storyboard preview -->
+  <div class="right-panel">
+    <div class="storyboard-preview">
+      <div class="sb-card">
+        <div class="sb-thumb sb-thumb-1"></div>
+        <div class="sb-label"></div>
+        <div class="sb-label short"></div>
+        <div class="sb-label accent"></div>
+      </div>
+      <div class="sb-card">
+        <div class="sb-thumb sb-thumb-2"></div>
+        <div class="sb-label short"></div>
+        <div class="sb-label"></div>
+        <div class="sb-label accent"></div>
+      </div>
+      <div class="sb-card">
+        <div class="sb-thumb sb-thumb-3"></div>
+        <div class="sb-label"></div>
+        <div class="sb-label accent"></div>
+        <div class="sb-label short"></div>
+      </div>
+      <div class="sb-card">
+        <div class="sb-thumb sb-thumb-4"></div>
+        <div class="sb-label short"></div>
+        <div class="sb-label"></div>
+        <div class="sb-label accent"></div>
+      </div>
+    </div>
+    <div class="preview-caption">Your storyboards, live</div>
+  </div>
+
+</div>
+
+<script>
+  // Toggle password visibility
+  const pwInput = document.getElementById('password');
+  const toggleBtn = document.getElementById('toggle-pw');
+  const eyeOpen = document.getElementById('eye-open');
+  const eyeClosed = document.getElementById('eye-closed');
+
+  toggleBtn.addEventListener('click', () => {
+    const isHidden = pwInput.type === 'password';
+    pwInput.type = isHidden ? 'text' : 'password';
+    eyeOpen.style.display = isHidden ? 'none' : 'block';
+    eyeClosed.style.display = isHidden ? 'block' : 'none';
+  });
+
+  // Sign in with validation
+  const btn = document.getElementById('signin-btn');
+  const emailInput = document.getElementById('email');
+  const emailError = document.getElementById('email-error');
+  const pwError = document.getElementById('pw-error');
+
+  btn.addEventListener('click', () => {
+    let valid = true;
+
+    const emailVal = emailInput.value.trim();
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRe.test(emailVal)) {
+      emailError.style.display = 'block';
+      emailInput.classList.add('shake');
+      emailInput.style.borderColor = '#C0392B';
+      setTimeout(() => emailInput.classList.remove('shake'), 400);
+      valid = false;
+    } else {
+      emailError.style.display = 'none';
+      emailInput.style.borderColor = '';
+    }
+
+    const pwVal = pwInput.value;
+    if (pwVal.length < 8) {
+      pwError.style.display = 'block';
+      pwInput.classList.add('shake');
+      pwInput.style.borderColor = '#C0392B';
+      setTimeout(() => pwInput.classList.remove('shake'), 400);
+      valid = false;
+    } else {
+      pwError.style.display = 'none';
+      pwInput.style.borderColor = '';
+    }
+
+    if (!valid) return;
+
+    // Loading state
+    btn.classList.add('loading');
+    setTimeout(() => {
+      btn.classList.remove('loading');
+      // In production: redirect or show dashboard
+      alert('Signed in successfully! Welcome back to LearnForge.');
+    }, 1800);
+  });
+
+  // Clear errors on input
+  emailInput.addEventListener('input', () => {
+    emailError.style.display = 'none';
+    emailInput.style.borderColor = '';
+  });
+  pwInput.addEventListener('input', () => {
+    pwError.style.display = 'none';
+    pwInput.style.borderColor = '';
+  });
+
+  // Enter key
+  [emailInput, pwInput].forEach(el => {
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter') btn.click();
+    });
+  });
+</script>
+</body>
+</html>

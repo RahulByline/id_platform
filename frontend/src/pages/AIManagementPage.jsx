@@ -113,7 +113,7 @@ export default function AIManagementPage() {
           Configure your AI provider, API key, model, and prompt instructions. Changes apply to all AI-generated content.
         </p>
       </div>
-      <div className="p-12 max-w-3xl">
+      <div className="p-12 w-full">
         {error && (
           <div className="mb-6 p-4 bg-rust/10 border border-rust/20 rounded-lg text-rust text-sm">
             {error}

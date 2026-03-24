@@ -3,7 +3,7 @@
  * DB settings take precedence when present.
  */
 
-import { prisma } from '../lib/prisma.js';
+import { queryOne } from '../lib/db.js';
 import { config } from '../config/index.js';
 
 let cachedSettings = null;
@@ -15,7 +15,12 @@ async function getDbSettings() {
     return cachedSettings;
   }
   try {
-    const row = await prisma.aiSettings.findFirst({ orderBy: { id: 'desc' } });
+    const row = await queryOne(
+      `SELECT id, provider, api_key AS apiKey, model, api_url AS apiUrl, system_prompt AS systemPrompt,
+              include_instructions AS includeInstructions, exclude_instructions AS excludeInstructions,
+              updated_at AS updatedAt, updated_by AS updatedBy
+       FROM AiSettings ORDER BY id DESC LIMIT 1`
+    );
     cachedSettings = row;
     cacheExpiry = Date.now() + CACHE_MS;
     return row;

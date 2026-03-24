@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { body, validationResult } from 'express-validator';
-import { prisma } from '../lib/prisma.js';
+import { query, queryOne, execute } from '../lib/db.js';
 import * as aiService from '../services/aiService.js';
 import { logger } from '../utils/logger.js';
 
@@ -8,9 +8,10 @@ const router = Router({ mergeParams: true });
 
 async function ensureProjectAccess(req, res, next) {
   const projectId = parseInt(req.params.id, 10);
-  const project = await prisma.project.findFirst({
-    where: { id: projectId, createdBy: req.user.id },
-  });
+  const project = await queryOne(
+    `SELECT id FROM Project WHERE id = ? AND created_by = ?`,
+    [projectId, req.user.id]
+  );
   if (!project) return res.status(404).json({ error: 'Project not found' });
   req.project = project;
   next();
@@ -18,12 +19,118 @@ async function ensureProjectAccess(req, res, next) {
 
 router.use(ensureProjectAccess);
 
+const BRAND_SELECT = `id, project_id AS projectId, logo_path AS logoPath, logo_placement AS logoPlacement,
+  primary_color AS primaryColor, secondary_color AS secondaryColor, accent_color AS accentColor,
+  text_color AS textColor, header_color AS headerColor, background_preference AS backgroundPreference,
+  primary_font AS primaryFont, secondary_font AS secondaryFont, heading_font_size AS headingFontSize,
+  subheading_font_size AS subheadingFontSize, body_font_size AS bodyFontSize,
+  design_philosophy AS designPhilosophy, imagery_style AS imageryStyle, character_style AS characterStyle,
+  brand_guidelines_path AS brandGuidelinesPath, created_at AS createdAt, updated_at AS updatedAt`;
+
+const SCREEN_ROW = `id, project_id AS projectId, module_id AS moduleId, topic_id AS topicId, screen_no AS screenNo,
+  screen_title AS screenTitle, screen_type AS screenType, bloom_level AS bloomLevel,
+  estimated_time_seconds AS estimatedTimeSeconds, ost_text AS ostText, vo_script AS voScript,
+  developer_notes AS developerNotes, visual_design_notes AS visualDesignNotes,
+  image_generation_prompt AS imageGenerationPrompt, image_alt_text AS imageAltText,
+  graphs_or_tables_prompt AS graphsOrTablesPrompt, branching_logic_json AS branchingLogicJson,
+  media_placeholders_json AS mediaPlaceholdersJson, accessibility_notes AS accessibilityNotes,
+  review_status AS reviewStatus, gap_flag AS gapFlag, version_no AS versionNo,
+  created_at AS createdAt, updated_at AS updatedAt`;
+
+function mapJoinedSpec(row) {
+  const screen = {};
+  const screenKeys = [
+    'ss_id',
+    'ss_projectId',
+    'ss_moduleId',
+    'ss_topicId',
+    'ss_screenNo',
+    'ss_screenTitle',
+    'ss_screenType',
+    'ss_bloomLevel',
+    'ss_estimatedTimeSeconds',
+    'ss_ostText',
+    'ss_voScript',
+    'ss_developerNotes',
+    'ss_visualDesignNotes',
+    'ss_imageGenerationPrompt',
+    'ss_imageAltText',
+    'ss_graphsOrTablesPrompt',
+    'ss_branchingLogicJson',
+    'ss_mediaPlaceholdersJson',
+    'ss_accessibilityNotes',
+    'ss_reviewStatus',
+    'ss_gapFlag',
+    'ss_versionNo',
+    'ss_createdAt',
+    'ss_updatedAt',
+  ];
+  const prefix = {
+    ss_id: 'id',
+    ss_projectId: 'projectId',
+    ss_moduleId: 'moduleId',
+    ss_topicId: 'topicId',
+    ss_screenNo: 'screenNo',
+    ss_screenTitle: 'screenTitle',
+    ss_screenType: 'screenType',
+    ss_bloomLevel: 'bloomLevel',
+    ss_estimatedTimeSeconds: 'estimatedTimeSeconds',
+    ss_ostText: 'ostText',
+    ss_voScript: 'voScript',
+    ss_developerNotes: 'developerNotes',
+    ss_visualDesignNotes: 'visualDesignNotes',
+    ss_imageGenerationPrompt: 'imageGenerationPrompt',
+    ss_imageAltText: 'imageAltText',
+    ss_graphsOrTablesPrompt: 'graphsOrTablesPrompt',
+    ss_branchingLogicJson: 'branchingLogicJson',
+    ss_mediaPlaceholdersJson: 'mediaPlaceholdersJson',
+    ss_accessibilityNotes: 'accessibilityNotes',
+    ss_reviewStatus: 'reviewStatus',
+    ss_gapFlag: 'gapFlag',
+    ss_versionNo: 'versionNo',
+    ss_createdAt: 'createdAt',
+    ss_updatedAt: 'updatedAt',
+  };
+  for (const k of screenKeys) {
+    if (row[k] !== undefined) screen[prefix[k]] = row[k];
+  }
+  const module =
+    row.m_id != null
+      ? {
+          id: row.m_id,
+          projectId: row.m_projectId,
+          moduleNo: row.m_moduleNo,
+          title: row.m_title,
+          description: row.m_description,
+          learningObjectivesJson: row.m_learningObjectivesJson,
+          seatTimeMinutes: row.m_seatTimeMinutes,
+          assessmentType: row.m_assessmentType,
+          createdAt: row.m_createdAt,
+          updatedAt: row.m_updatedAt,
+        }
+      : null;
+  return {
+    id: row.v_id,
+    projectId: row.v_projectId,
+    screenId: row.v_screenId,
+    screenType: row.v_screenType,
+    screenTitle: row.v_screenTitle,
+    specJson: row.v_specJson,
+    promptText: row.v_promptText,
+    status: row.v_status,
+    createdAt: row.v_createdAt,
+    updatedAt: row.v_updatedAt,
+    screen: { ...screen, module },
+  };
+}
+
 router.get('/branding', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const branding = await prisma.brandingProfile.findFirst({
-      where: { projectId },
-    });
+    const branding = await queryOne(
+      `SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE project_id = ? LIMIT 1`,
+      [projectId]
+    );
     if (!branding) {
       return res.json(null);
     }
@@ -78,19 +185,71 @@ router.put(
         characterStyle: req.body.characterStyle,
         brandGuidelinesPath: req.body.brandGuidelinesPath,
       };
-      const existing = await prisma.brandingProfile.findFirst({
-        where: { projectId },
-      });
+      const existing = await queryOne(
+        `SELECT id FROM BrandingProfile WHERE project_id = ? LIMIT 1`,
+        [projectId]
+      );
+      const colMap = {
+        logoPath: 'logo_path',
+        logoPlacement: 'logo_placement',
+        primaryColor: 'primary_color',
+        secondaryColor: 'secondary_color',
+        accentColor: 'accent_color',
+        textColor: 'text_color',
+        headerColor: 'header_color',
+        backgroundPreference: 'background_preference',
+        primaryFont: 'primary_font',
+        secondaryFont: 'secondary_font',
+        headingFontSize: 'heading_font_size',
+        subheadingFontSize: 'subheading_font_size',
+        bodyFontSize: 'body_font_size',
+        designPhilosophy: 'design_philosophy',
+        imageryStyle: 'imagery_style',
+        characterStyle: 'character_style',
+        brandGuidelinesPath: 'brand_guidelines_path',
+      };
       if (existing) {
-        const updated = await prisma.brandingProfile.update({
-          where: { id: existing.id },
-          data,
-        });
+        const sets = [];
+        const vals = [];
+        for (const k of Object.keys(data)) {
+          if (data[k] !== undefined) {
+            sets.push(`${colMap[k]} = ?`);
+            vals.push(data[k]);
+          }
+        }
+        vals.push(existing.id);
+        if (sets.length) await execute(`UPDATE BrandingProfile SET ${sets.join(', ')} WHERE id = ?`, vals);
+        const updated = await queryOne(`SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE id = ?`, [existing.id]);
         return res.json(updated);
       }
-      const created = await prisma.brandingProfile.create({
-        data: { projectId, ...data },
-      });
+      const ins = await execute(
+        `INSERT INTO BrandingProfile (
+          project_id, logo_path, logo_placement, primary_color, secondary_color, accent_color, text_color, header_color,
+          background_preference, primary_font, secondary_font, heading_font_size, subheading_font_size, body_font_size,
+          design_philosophy, imagery_style, character_style, brand_guidelines_path
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          projectId,
+          data.logoPath ?? null,
+          data.logoPlacement ?? null,
+          data.primaryColor ?? null,
+          data.secondaryColor ?? null,
+          data.accentColor ?? null,
+          data.textColor ?? null,
+          data.headerColor ?? null,
+          data.backgroundPreference ?? null,
+          data.primaryFont ?? null,
+          data.secondaryFont ?? null,
+          data.headingFontSize ?? null,
+          data.subheadingFontSize ?? null,
+          data.bodyFontSize ?? null,
+          data.designPhilosophy ?? null,
+          data.imageryStyle ?? null,
+          data.characterStyle ?? null,
+          data.brandGuidelinesPath ?? null,
+        ]
+      );
+      const created = await queryOne(`SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE id = ?`, [ins.insertId]);
       return res.json(created);
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -98,18 +257,36 @@ router.put(
   }
 );
 
+const SPEC_JOIN_SELECT = `
+  v.id AS v_id, v.project_id AS v_projectId, v.screen_id AS v_screenId, v.screen_type AS v_screenType,
+  v.screen_title AS v_screenTitle, v.spec_json AS v_specJson, v.prompt_text AS v_promptText, v.status AS v_status,
+  v.created_at AS v_createdAt, v.updated_at AS v_updatedAt,
+  ss.id AS ss_id, ss.project_id AS ss_projectId, ss.module_id AS ss_moduleId, ss.topic_id AS ss_topicId,
+  ss.screen_no AS ss_screenNo, ss.screen_title AS ss_screenTitle, ss.screen_type AS ss_screenType,
+  ss.bloom_level AS ss_bloomLevel, ss.estimated_time_seconds AS ss_estimatedTimeSeconds,
+  ss.ost_text AS ss_ostText, ss.vo_script AS ss_voScript, ss.developer_notes AS ss_developerNotes,
+  ss.visual_design_notes AS ss_visualDesignNotes, ss.image_generation_prompt AS ss_imageGenerationPrompt,
+  ss.image_alt_text AS ss_imageAltText, ss.graphs_or_tables_prompt AS ss_graphsOrTablesPrompt,
+  ss.branching_logic_json AS ss_branchingLogicJson, ss.media_placeholders_json AS ss_mediaPlaceholdersJson,
+  ss.accessibility_notes AS ss_accessibilityNotes, ss.review_status AS ss_reviewStatus, ss.gap_flag AS ss_gapFlag,
+  ss.version_no AS ss_versionNo, ss.created_at AS ss_createdAt, ss.updated_at AS ss_updatedAt,
+  m.id AS m_id, m.project_id AS m_projectId, m.module_no AS m_moduleNo, m.title AS m_title, m.description AS m_description,
+  m.learning_objectives_json AS m_learningObjectivesJson, m.seat_time_minutes AS m_seatTimeMinutes,
+  m.assessment_type AS m_assessmentType, m.created_at AS m_createdAt, m.updated_at AS m_updatedAt
+`;
+
 router.post('/generate-mockup-specs', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
     const [branding, screens] = await Promise.all([
-      prisma.brandingProfile.findFirst({ where: { projectId } }),
-      prisma.storyboardScreen.findMany({
-        where: { projectId },
-        orderBy: { screenNo: 'asc' },
-      }),
+      queryOne(`SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE project_id = ? LIMIT 1`, [projectId]),
+      query(
+        `SELECT ${SCREEN_ROW} FROM StoryboardScreen WHERE project_id = ? ORDER BY screen_no ASC`,
+        [projectId]
+      ),
     ]);
     const brandingData = branding || {};
-    await prisma.visualMockupSpec.deleteMany({ where: { projectId } });
+    await execute(`DELETE FROM VisualMockupSpec WHERE project_id = ?`, [projectId]);
     for (const screen of screens) {
       try {
         const prompt = aiService.buildVisualMockupPrompt(
@@ -120,41 +297,31 @@ router.post('/generate-mockup-specs', async (req, res) => {
         const { json } = await aiService.generateContent(prompt, {}, 'mockup_spec');
         const spec = json?.spec || {};
         const promptText = json?.promptText || '';
-        await prisma.visualMockupSpec.create({
-          data: {
-            projectId,
-            screenId: screen.id,
-            screenType: screen.screenType,
-            screenTitle: screen.screenTitle,
-            specJson: JSON.stringify(spec),
-            promptText,
-            status: 'generated',
-          },
-        });
+        await execute(
+          `INSERT INTO VisualMockupSpec (project_id, screen_id, screen_type, screen_title, spec_json, prompt_text, status)
+           VALUES (?, ?, ?, ?, ?, ?, 'generated')`,
+          [projectId, screen.id, screen.screenType, screen.screenTitle, JSON.stringify(spec), promptText]
+        );
       } catch (err) {
         logger.warn('Mockup spec generation failed for screen', screen.id, err.message);
-        await prisma.visualMockupSpec.create({
-          data: {
-            projectId,
-            screenId: screen.id,
-            screenType: screen.screenType,
-            screenTitle: screen.screenTitle,
-            specJson: null,
-            promptText: null,
-            status: 'pending',
-          },
-        });
+        await execute(
+          `INSERT INTO VisualMockupSpec (project_id, screen_id, screen_type, screen_title, spec_json, prompt_text, status)
+           VALUES (?, ?, ?, ?, NULL, NULL, 'pending')`,
+          [projectId, screen.id, screen.screenType, screen.screenTitle]
+        );
       }
     }
-    await prisma.project.update({
-      where: { id: projectId },
-      data: { currentStage: 'stage4' },
-    });
-    const specs = await prisma.visualMockupSpec.findMany({
-      where: { projectId },
-      include: { screen: { include: { module: true } } },
-      orderBy: { id: 'asc' },
-    });
+    await execute(`UPDATE Project SET current_stage = 'stage4' WHERE id = ?`, [projectId]);
+    const specRows = await query(
+      `SELECT ${SPEC_JOIN_SELECT}
+       FROM VisualMockupSpec v
+       LEFT JOIN StoryboardScreen ss ON ss.id = v.screen_id
+       LEFT JOIN Module m ON m.id = ss.module_id
+       WHERE v.project_id = ?
+       ORDER BY v.id ASC`,
+      [projectId]
+    );
+    const specs = specRows.map((row) => mapJoinedSpec(row));
     return res.json({ specs });
   } catch (err) {
     logger.error('Mockup spec generation error:', err.message);
@@ -165,14 +332,19 @@ router.post('/generate-mockup-specs', async (req, res) => {
 router.get('/mockup-specs', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const [specs, project] = await Promise.all([
-      prisma.visualMockupSpec.findMany({
-        where: { projectId },
-        include: { screen: { include: { module: true } } },
-        orderBy: { id: 'asc' },
-      }),
-      prisma.project.findUnique({ where: { id: projectId }, select: { title: true } }),
+    const [specRows, project] = await Promise.all([
+      query(
+        `SELECT ${SPEC_JOIN_SELECT}
+         FROM VisualMockupSpec v
+         LEFT JOIN StoryboardScreen ss ON ss.id = v.screen_id
+         LEFT JOIN Module m ON m.id = ss.module_id
+         WHERE v.project_id = ?
+         ORDER BY v.id ASC`,
+        [projectId]
+      ),
+      queryOne(`SELECT title FROM Project WHERE id = ?`, [projectId]),
     ]);
+    const specs = specRows.map((row) => mapJoinedSpec(row));
     return res.json({ specs, projectTitle: project?.title || '' });
   } catch (err) {
     return res.status(500).json({ error: err.message });

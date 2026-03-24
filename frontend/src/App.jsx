@@ -41,7 +41,8 @@ function App() {
         <Route path="projects/:id/stage3" element={<Stage3Page />} />
         <Route path="projects/:id/stage4" element={<Stage4Page />} />
         <Route path="projects/:id/exports" element={<ExportsPage />} />
-        <Route path="admin" element={<AdminPanel />} />
+        <Route path="admin" element={<Navigate to="/admin/users" replace />} />
+        <Route path="admin/:tab" element={<AdminPanel />} />
         <Route path="ai-management" element={<AIManagementPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
