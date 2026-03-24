@@ -36,6 +36,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const [projects, setProjects] = useState([]);
   const [aiUsage, setAiUsage] = useState([]);
+  const [aiUsageMeta, setAiUsageMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const activityChartRef = useRef(null);
   const stageChartRef = useRef(null);
@@ -52,8 +53,14 @@ export default function Dashboard() {
 
     api
       .get('/admin/analytics/ai-usage')
-      .then(({ data }) => setAiUsage(data?.models || []))
-      .catch(() => setAiUsage([]));
+      .then(({ data }) => {
+        setAiUsage(data?.models || []);
+        setAiUsageMeta(data || null);
+      })
+      .catch(() => {
+        setAiUsage([]);
+        setAiUsageMeta(null);
+      });
   }, []);
 
   const totalProjects = projects.length;
@@ -258,12 +265,28 @@ export default function Dashboard() {
 
         <div className="lfd-stack">
           <div className="lfd-card">
-            <div className="lfd-card-title">AI Model Usage</div>
-            <div className="lfd-card-sub">Token consumption this month</div>
+            <div className="lfd-card-title">AI Model Usage (Gemini)</div>
+            <div className="lfd-card-sub">
+              {aiUsageMeta?.summary?.requestCount != null
+                ? `${aiUsageMeta.summary.requestCount.toLocaleString()} API calls · ${(aiUsageMeta.summary.totalTokens ?? 0).toLocaleString()} tokens this month`
+                : 'Token consumption this month'}
+            </div>
+            {aiUsageMeta?.pricingNote && (
+              <div className="lfd-card-hint" style={{ fontSize: '0.75rem', opacity: 0.8, marginBottom: '0.75rem' }}>
+                {aiUsageMeta.pricingNote}
+              </div>
+            )}
             {aiUsage.length ? (
               aiUsage.map((m, idx) => (
-                <div className="lfd-ai-row" key={m.model}>
-                  <span className="lfd-ai-model">{m.model}</span>
+                <div className="lfd-ai-row" key={`${m.model}-${idx}`}>
+                  <div className="lfd-ai-model-block">
+                    <span className="lfd-ai-model">{m.model}</span>
+                    {(m.promptTokens != null || m.candidatesTokens != null) && (
+                      <span className="lfd-ai-tokens" style={{ fontSize: '0.75rem', opacity: 0.85, display: 'block' }}>
+                        in {(m.promptTokens ?? 0).toLocaleString()} · out {(m.candidatesTokens ?? 0).toLocaleString()} tok
+                      </span>
+                    )}
+                  </div>
                   <div className="lfd-ai-usage-bar">
                     <div
                       className="lfd-ai-fill"
@@ -277,7 +300,7 @@ export default function Dashboard() {
                 </div>
               ))
             ) : (
-              <div className="lfd-empty">No AI usage yet this month.</div>
+              <div className="lfd-empty">No Gemini usage recorded this month yet. Usage appears after AI features run.</div>
             )}
           </div>
 

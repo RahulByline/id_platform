@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api, { getDownloadUrl } from '../api/client';
 import MockupScreenView from '../components/MockupScreenView';
@@ -28,9 +28,72 @@ function triggerBrowserDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
 }
 
+function resolveDisplayTitle(apiProjectTitle, specs = []) {
+  const raw = (apiProjectTitle || '').trim();
+  const looksUntitled = !raw || /^untitled project$/i.test(raw);
+  if (!looksUntitled) return raw;
+
+  // Prefer the intro/title screen with screenNo ending in ".0" (e.g. 1.0, 2.0)
+  const dotZero =
+    specs?.find((s) => String(s?.screen?.screenNo || '').trim().endsWith('.0')) ||
+    specs?.find((s) => String(s?.screenNo || '').trim().endsWith('.0')) ||
+    null;
+
+  const dotZeroTitle =
+    (dotZero?.screen?.screenTitle || dotZero?.screenTitle || '').trim();
+  if (dotZeroTitle) return dotZeroTitle;
+
+  const fallbackTitle =
+    specs?.find((s) => (s?.screen?.screenTitle || s?.screenTitle || '').trim())?.screen?.screenTitle ||
+    specs?.find((s) => (s?.screenTitle || '').trim())?.screenTitle ||
+    '';
+  return (fallbackTitle || raw || 'Project').trim();
+}
+
+const PRIMARY_FONT_OPTIONS = [
+  'Montserrat',
+  'Open Sans',
+  'Roboto',
+  'Lato',
+  'Poppins',
+  'Inter',
+  'Arial',
+  'Helvetica',
+  'Calibri',
+  'Georgia',
+  'Times New Roman',
+  'Verdana',
+  'Trebuchet MS',
+  'Tahoma',
+];
+
+function toBrandingExportPayload(branding = {}) {
+  return {
+    logoPath: branding.logoPath,
+    logoPlacement: branding.logoPlacement,
+    primaryColor: branding.primaryColor,
+    secondaryColor: branding.secondaryColor,
+    accentColor: branding.accentColor,
+    textColor: branding.textColor,
+    headerColor: branding.headerColor,
+    backgroundPreference: branding.backgroundPreference,
+    primaryFont: branding.primaryFont,
+    secondaryFont: branding.secondaryFont,
+    headingFontSize: branding.headingFontSize,
+    subheadingFontSize: branding.subheadingFontSize,
+    bodyFontSize: branding.bodyFontSize,
+    designPhilosophy: branding.designPhilosophy,
+    imageryStyle: branding.imageryStyle,
+    characterStyle: branding.characterStyle,
+    brandGuidelinesPath: branding.brandGuidelinesPath,
+  };
+}
+
 export default function Stage4Page() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const projectId = Number(id);
+  const hasValidProjectId = Number.isInteger(projectId) && projectId > 0;
   const [branding, setBranding] = useState({});
   const [specs, setSpecs] = useState([]);
   const [projectTitle, setProjectTitle] = useState('');
@@ -47,11 +110,34 @@ export default function Stage4Page() {
   const [pptEditSaving, setPptEditSaving] = useState(false);
   const [pptEditError, setPptEditError] = useState('');
   const [pptEditForm, setPptEditForm] = useState({ screenTitle: '', ostText: '' });
+  const [toast, setToast] = useState(null);
+  const [completingProject, setCompletingProject] = useState(false);
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [fontUploading, setFontUploading] = useState(false);
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
+  const [primaryFontPreviewUrl, setPrimaryFontPreviewUrl] = useState('');
+  const [savingMockupState, setSavingMockupState] = useState(false);
+
+  const showToast = (message, type = 'info', timeoutMs = 3200) => {
+    const id = Date.now();
+    setToast({ id, message, type });
+    if (timeoutMs > 0) {
+      setTimeout(() => {
+        setToast((curr) => (curr?.id === id ? null : curr));
+      }, timeoutMs);
+    }
+  };
 
   useEffect(() => {
+    if (!hasValidProjectId) {
+      setLoading(false);
+      showToast('Invalid project selected. Please open a saved project.', 'error');
+      navigate('/projects/new');
+      return;
+    }
     Promise.all([
-      api.get(`/projects/${id}/branding`).then((r) => r.data || {}).catch(() => ({})),
-      api.get(`/projects/${id}/mockup-specs`).then((r) => r.data || {}).catch(() => ({})),
+      api.get(`/projects/${projectId}/branding`).then((r) => r.data || {}).catch(() => ({})),
+      api.get(`/projects/${projectId}/mockup-specs`).then((r) => r.data || {}).catch(() => ({})),
     ])
       .then(([b, data]) => {
         setBranding(b);
@@ -64,23 +150,145 @@ export default function Stage4Page() {
           return na - nb;
         });
         setSpecs(s);
-        setProjectTitle(data.projectTitle || '');
+        setProjectTitle(resolveDisplayTitle(data.projectTitle || '', s));
       })
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [hasValidProjectId, navigate, projectId]);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl = '';
+    const loadLogoPreview = async () => {
+      const apiLogoUrl = String(branding?.logoUrl || '').trim();
+      if (!apiLogoUrl) {
+        setLogoPreviewUrl('');
+        return;
+      }
+      // Retry a few times because backend/dev server can briefly reconnect.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          // api baseURL is '/api', so avoid accidental '/api/api/...' requests.
+          const requestPath = apiLogoUrl.startsWith('/api/')
+            ? apiLogoUrl.replace(/^\/api/, '')
+            : apiLogoUrl;
+          const resp = await api.get(requestPath, { responseType: 'blob' });
+          objectUrl = URL.createObjectURL(resp.data);
+          if (active) setLogoPreviewUrl(objectUrl);
+          return;
+        } catch {
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+          }
+        }
+      }
+    };
+    loadLogoPreview();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [branding?.logoUrl]);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl = '';
+    const loadPrimaryFontPreview = async () => {
+      const apiFontUrl = String(branding?.primaryFontUrl || '').trim();
+      if (!apiFontUrl) {
+        setPrimaryFontPreviewUrl('');
+        return;
+      }
+      try {
+        const requestPath = apiFontUrl.startsWith('/api/')
+          ? apiFontUrl.replace(/^\/api/, '')
+          : apiFontUrl;
+        const resp = await api.get(requestPath, { responseType: 'blob' });
+        objectUrl = URL.createObjectURL(resp.data);
+        if (active) setPrimaryFontPreviewUrl(objectUrl);
+      } catch {
+        if (active) setPrimaryFontPreviewUrl('');
+      }
+    };
+    loadPrimaryFontPreview();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [branding?.primaryFontUrl]);
+
+  const brandingForPreview = useMemo(
+    () => ({
+      ...branding,
+      // Prefer authenticated blob URL; fallback to API URL so preview still attempts display.
+      logoUrl: logoPreviewUrl || branding?.logoUrl || '',
+      primaryFontUrl: primaryFontPreviewUrl || branding?.primaryFontUrl || '',
+    }),
+    [branding, logoPreviewUrl, primaryFontPreviewUrl]
+  );
 
   const saveBranding = async () => {
     try {
-      await api.put(`/projects/${id}/branding`, branding);
+      await api.put(`/projects/${projectId}/branding`, branding);
+      showToast('Branding saved.', 'success');
     } catch (err) {
-      alert(err.response?.data?.error || 'Save failed');
+      showToast(err.response?.data?.error || 'Save failed', 'error');
+    }
+  };
+
+  const uploadLogo = async (file) => {
+    if (!file) return;
+    setLogoUploading(true);
+    try {
+      const form = new FormData();
+      form.append('logo', file);
+      const { data } = await api.post(`/projects/${projectId}/branding/logo`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setBranding(data || {});
+      showToast('Logo uploaded successfully.', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Logo upload failed', 'error');
+    } finally {
+      setLogoUploading(false);
+    }
+  };
+
+  const uploadPrimaryFont = async (file) => {
+    if (!file) return;
+    setFontUploading(true);
+    try {
+      const form = new FormData();
+      form.append('fontFile', file);
+      const { data } = await api.post(`/projects/${projectId}/branding/font/primary`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setBranding(data || {});
+      showToast('Primary font uploaded successfully.', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Primary font upload failed', 'error');
+    } finally {
+      setFontUploading(false);
     }
   };
 
   const generateMockups = async () => {
+    const hasExisting = specs.length > 0;
+    const regenerate = hasExisting
+      ? window.confirm(
+          'Mockup screens are already saved for this project. Do you want to regenerate and replace them?'
+        )
+      : false;
+    if (hasExisting && !regenerate) {
+      showToast('Using saved mockup screens for this project.', 'info');
+      return;
+    }
     setGenerating(true);
     try {
-      const { data } = await api.post(`/projects/${id}/generate-mockup-specs`, {}, { timeout: 300000 });
+      const { data } = await api.post(
+        `/projects/${projectId}/generate-mockup-specs`,
+        { regenerate },
+        { timeout: 300000 }
+      );
       const list = data.specs || [];
       list.sort((a, b) => {
         const na = a.screen?.screenNo ?? 999;
@@ -88,51 +296,68 @@ export default function Stage4Page() {
         return na - nb;
       });
       setSpecs(list);
+      setProjectTitle((prev) => resolveDisplayTitle(prev, list));
+      if (list.length > 0) {
+        if (data?.fromCache) {
+          showToast(`Loaded saved mockup screens (${list.length} screens).`, 'success');
+        } else if (regenerate) {
+          showToast(`Mockup screens regenerated successfully (${list.length} screens).`, 'success');
+        } else {
+          showToast(`Mockup screens generated successfully (${list.length} screens).`, 'success');
+        }
+      } else {
+        showToast('Mockup generation completed, but no screens were returned.', 'info');
+      }
     } catch (err) {
-      alert(err.response?.data?.error || 'Generation failed');
+      showToast(err.response?.data?.error || 'Generation failed', 'error');
     }
     setGenerating(false);
   };
 
   const saveMockups = async () => {
     if (specs.length === 0) {
-      alert('No mockup screens to save. Generate mockups first.');
+      showToast('No mockup screens to save. Generate mockups first.', 'info');
       return;
     }
     setSaving(true);
     try {
-      const { data } = await api.post(`/projects/${id}/export/mockups-docx`);
+      const { data } = await api.post(`/projects/${projectId}/export/mockups-docx`);
       if (data.exportId) {
-        window.open(getDownloadUrl(`/projects/${id}/exports/download/${data.exportId}`), '_blank');
+        window.open(getDownloadUrl(`/projects/${projectId}/exports/download/${data.exportId}`), '_blank');
       }
-      alert(`Saved: ${data.filename}`);
+      showToast(`Saved: ${data.filename}`, 'success');
     } catch (err) {
-      alert(err.response?.data?.error || 'Save failed');
+      showToast(err.response?.data?.error || 'Save failed', 'error');
     }
     setSaving(false);
   };
 
   const saveMockupsPpt = async () => {
     if (specs.length === 0) {
-      alert('No mockup screens to download. Generate mockups first.');
+      showToast('No mockup screens to download. Generate mockups first.', 'info');
       return;
     }
     setSaving(true);
     try {
-      const { data } = await api.post(`/projects/${id}/export/mockups-pptx`);
+      // Persist latest branding first, then pass explicit override to export
+      // so downloaded PPT always matches current saved preview colors/layout.
+      await api.put(`/projects/${projectId}/branding`, toBrandingExportPayload(branding));
+      const { data } = await api.post(`/projects/${projectId}/export/mockups-pptx`, {
+        brandingOverride: toBrandingExportPayload(branding),
+      });
       if (data.exportId) {
-        const downloadResp = await api.get(`/projects/${id}/exports/download/${data.exportId}`, {
+        const downloadResp = await api.get(`/projects/${projectId}/exports/download/${data.exportId}`, {
           responseType: 'blob',
         });
         const filename = getFilenameFromDisposition(
           downloadResp.headers?.['content-disposition'],
-          data.filename || `mockups_${id}.pptx`
+          data.filename || `mockups_${projectId}.pptx`
         );
         triggerBrowserDownload(downloadResp.data, filename);
       }
-      alert(`Downloaded: ${data.filename || 'PPT file'}`);
+      showToast(`Downloaded: ${data.filename || 'PPT file'}`, 'success');
     } catch (err) {
-      alert(err.response?.data?.error || 'PPT export failed');
+      showToast(err.response?.data?.error || 'PPT export failed', 'error');
     }
     setSaving(false);
   };
@@ -151,7 +376,7 @@ export default function Stage4Page() {
     setRunningPptDebug(true);
     setPptDebugResult(null);
     try {
-      const data = await api.post(`/projects/${id}/export/mockups-pptx-debug`).then((r) => r.data);
+      const data = await api.post(`/projects/${projectId}/export/mockups-pptx-debug`).then((r) => r.data);
       setPptDebugResult(data);
     } catch (err) {
       setPptDebugResult(
@@ -218,6 +443,42 @@ export default function Stage4Page() {
     }
   };
 
+  const markProjectComplete = async () => {
+    if (completingProject) return;
+    setCompletingProject(true);
+    try {
+      await api.put(`/projects/${projectId}`, {
+        status: 'completed',
+        currentStage: 'stage4',
+      });
+      navigate('/projects/new');
+    } catch (err) {
+      showToast(err?.response?.data?.error || 'Failed to mark project complete', 'error');
+    } finally {
+      setCompletingProject(false);
+    }
+  };
+
+  const saveMockupScreensState = async () => {
+    if (savingMockupState) return;
+    if (!specs.length) {
+      showToast('No mockup screens available to save yet.', 'info');
+      return;
+    }
+    setSavingMockupState(true);
+    try {
+      await api.put(`/projects/${projectId}/branding`, branding);
+      await api.put(`/projects/${projectId}`, {
+        currentStage: 'stage4',
+      });
+      showToast('Mockup screens saved successfully.', 'success');
+    } catch (err) {
+      showToast(err?.response?.data?.error || 'Failed to save mockup screens', 'error');
+    } finally {
+      setSavingMockupState(false);
+    }
+  };
+
   const goPrevPreview = () => {
     setPreviewIndex((i) => (i <= 0 ? 0 : i - 1));
   };
@@ -230,6 +491,31 @@ export default function Stage4Page() {
 
   return (
     <div>
+      {toast && (
+        <div className="fixed top-5 right-5 z-[90] max-w-md w-[92vw] sm:w-auto">
+          <div
+            className={`rounded-xl border shadow-xl px-4 py-3 flex items-start gap-3 ${
+              toast.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : toast.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-sky-50 border-sky-200 text-sky-900'
+            }`}
+          >
+            <div className="pt-0.5">
+              {toast.type === 'success' ? '✓' : toast.type === 'error' ? '⚠' : 'ℹ'}
+            </div>
+            <div className="text-sm leading-5">{toast.message}</div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="ml-auto text-xs opacity-70 hover:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
       <div className="px-12 py-10 border-b border-cream bg-white">
         <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-sage flex items-center gap-2 mb-2">
           <span className="w-6 h-px bg-sage" />
@@ -305,23 +591,56 @@ export default function Stage4Page() {
             </div>
             <div>
               <label className="block text-sm font-semibold text-slate mb-1">Primary Font</label>
-              <input
-                type="text"
-                value={branding.primaryFont || ''}
-                onChange={(e) => setBranding((b) => ({ ...b, primaryFont: e.target.value }))}
-                placeholder="e.g. Montserrat"
-                className="w-full px-3 py-2 border border-cream rounded-lg"
-              />
+              <div className="flex items-center gap-2">
+                <select
+                  value={branding.primaryFont || ''}
+                  onChange={(e) => setBranding((b) => ({ ...b, primaryFont: e.target.value }))}
+                  className="flex-1 px-3 py-2 border border-cream rounded-lg bg-white"
+                >
+                  <option value="">Select a font</option>
+                  {branding.primaryFont &&
+                    !PRIMARY_FONT_OPTIONS.includes(branding.primaryFont) && (
+                      <option value={branding.primaryFont}>{branding.primaryFont}</option>
+                    )}
+                  {PRIMARY_FONT_OPTIONS.map((fontName) => (
+                    <option key={fontName} value={fontName}>
+                      {fontName}
+                    </option>
+                  ))}
+                </select>
+                <label className="px-3 py-2 border border-sage text-sage rounded-lg text-sm font-semibold hover:bg-sage/10 cursor-pointer">
+                  {fontUploading ? 'Uploading...' : 'Upload Font'}
+                  <input
+                    type="file"
+                    accept=".ttf,.otf,.woff,.woff2"
+                    className="hidden"
+                    disabled={fontUploading}
+                    onChange={(e) => uploadPrimaryFont(e.target.files?.[0])}
+                  />
+                </label>
+              </div>
             </div>
             <div>
-              <label className="block text-sm font-semibold text-slate mb-1">Logo Path</label>
-              <input
-                type="text"
-                value={branding.logoPath || ''}
-                onChange={(e) => setBranding((b) => ({ ...b, logoPath: e.target.value }))}
-                placeholder="e.g. /assets/logo.png"
-                className="w-full px-3 py-2 border border-cream rounded-lg"
-              />
+              <label className="block text-sm font-semibold text-slate mb-1">Logo Upload</label>
+              <div className="flex items-center gap-2">
+                <label className="px-3 py-2 border border-sage text-sage rounded-lg text-sm font-semibold hover:bg-sage/10 cursor-pointer">
+                  {logoUploading ? 'Uploading...' : 'Upload Logo'}
+                  <input
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.webp,.gif,.svg"
+                    className="hidden"
+                    disabled={logoUploading}
+                    onChange={(e) => uploadLogo(e.target.files?.[0])}
+                  />
+                </label>
+                {(branding.logoUrl || branding.logoPath) ? (
+                  <span className="text-xs text-mist truncate max-w-[220px]">
+                    {String(branding.logoPath || '').split(/[\\/]/).pop() || 'Logo uploaded'}
+                  </span>
+                ) : (
+                  <span className="text-xs text-mist">No logo uploaded</span>
+                )}
+              </div>
             </div>
             <div>
               <label className="block text-sm font-semibold text-slate mb-1">Logo Placement</label>
@@ -455,7 +774,10 @@ export default function Stage4Page() {
                     {s.screenTitle || s.screen?.screenTitle || s.screenType || 'Screen'}
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5 truncate">
-                    {s.screen?.screenType || 'Content'} · {s.screen?.estimatedTimeSeconds || 120}s
+                    {s.screen?.screenType || 'Content'}
+                    {s.screen?.module?.moduleNo != null ? ` · Module ${s.screen.module.moduleNo}` : ''}
+                    {' · '}
+                    {s.screen?.estimatedTimeSeconds || 120}s
                   </div>
                 </button>
               ))}
@@ -471,7 +793,7 @@ export default function Stage4Page() {
               >
                 <div className="h-40 flex items-center justify-center p-2 bg-cream/30">
                   {s.screen ? (
-                    <MockupScreenView screen={s.screen} branding={branding} compact />
+                    <MockupScreenView screen={s.screen} branding={brandingForPreview} compact />
                   ) : (
                     <div className="w-full h-full rounded-lg flex items-center justify-center bg-ink/5">
                       <div className="text-mist text-xs">No content</div>
@@ -480,7 +802,10 @@ export default function Stage4Page() {
                 </div>
                 <div className="p-3 border-t border-cream">
                   <div className="font-semibold text-ink text-sm truncate">{s.screenTitle || s.screenType || 'Screen'}</div>
-                  <div className="font-mono text-[10px] text-mist mt-0.5">{s.screen?.screenNo || s.status}</div>
+                  <div className="font-mono text-[10px] text-mist mt-0.5">
+                    {s.screen?.screenNo || s.status}
+                    {s.screen?.module?.moduleNo != null ? ` · Module ${s.screen.module.moduleNo}` : ''}
+                  </div>
                 </div>
               </div>
             ))}
@@ -515,6 +840,11 @@ export default function Stage4Page() {
                   <span className="px-2.5 py-1 rounded-full border border-cream bg-paper text-[10px] font-mono uppercase tracking-wide text-mist">
                     Screen {openedSpec.screen?.screenNo || '—'}
                   </span>
+                  {openedSpec.screen?.module?.moduleNo != null && (
+                    <span className="px-2.5 py-1 rounded-full border border-cream bg-paper text-[10px] font-mono uppercase tracking-wide text-mist">
+                      Module {openedSpec.screen.module.moduleNo}
+                    </span>
+                  )}
                   <button
                     onClick={() => setOpenedSpec(null)}
                     className="w-8 h-8 rounded-full bg-cream hover:bg-mist flex items-center justify-center text-ink font-bold"
@@ -601,7 +931,7 @@ export default function Stage4Page() {
                       } catch { return null; }
                     })()}
                     projectTitle={projectTitle}
-                    branding={branding}
+                    branding={brandingForPreview}
                     expanded
                     slideFormat
                   />
@@ -623,7 +953,8 @@ export default function Stage4Page() {
             >
               <div className="flex items-center justify-between px-5 py-3 border-b border-cream">
                 <div className="font-semibold text-ink">
-                  PPT Preview - Slide {previewIndex + 1}/{specs.length} (Screen {previewSpec.screen?.screenNo || '—'})
+                  PPT Preview - Slide {previewIndex + 1}/{specs.length} (Screen {previewSpec.screen?.screenNo || '—'}
+                  {previewSpec.screen?.module?.moduleNo != null ? ` · Module ${previewSpec.screen.module.moduleNo}` : ''})
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -719,7 +1050,7 @@ export default function Stage4Page() {
                       }
                     })()}
                     projectTitle={projectTitle}
-                    branding={branding}
+                    branding={brandingForPreview}
                     expanded
                     slideFormat
                   />
@@ -752,11 +1083,22 @@ export default function Stage4Page() {
         )}
       </div>
       <div className="px-12 py-5 bg-white border-t border-cream flex gap-3">
-        <button onClick={() => navigate(`/projects/${id}/stage3`)} className="px-5 py-2.5 border border-cream rounded-lg font-semibold hover:border-ink">
-          ↩ Back
+        <button onClick={() => navigate(`/projects/${projectId}/stage3`)} className="px-5 py-2.5 border border-cream rounded-lg font-semibold hover:border-ink">
+          Back
         </button>
-        <button className="px-5 py-2.5 bg-sage text-white font-semibold rounded-lg hover:bg-sage/90">
-          ✓ Mark Project Complete
+        <button
+          onClick={saveMockupScreensState}
+          disabled={savingMockupState || specs.length === 0}
+          className="px-5 py-2.5 bg-ink text-white font-semibold rounded-lg hover:bg-ink/90 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {savingMockupState ? 'Saving...' : 'Save Mockup Screens'}
+        </button>
+        <button
+          onClick={markProjectComplete}
+          disabled={completingProject}
+          className="px-5 py-2.5 bg-sage text-white font-semibold rounded-lg hover:bg-sage/90 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {completingProject ? 'Saving...' : 'Mark Project Complete'}
         </button>
       </div>
     </div>

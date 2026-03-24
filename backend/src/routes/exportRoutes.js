@@ -122,6 +122,34 @@ async function ensureProjectAccess(req, res, next) {
 
 router.use(ensureProjectAccess);
 
+function pickBrandingOverride(raw = {}) {
+  if (!raw || typeof raw !== 'object') return {};
+  const out = {};
+  const keys = [
+    'logoPath',
+    'logoPlacement',
+    'primaryColor',
+    'secondaryColor',
+    'accentColor',
+    'textColor',
+    'headerColor',
+    'backgroundPreference',
+    'primaryFont',
+    'secondaryFont',
+    'headingFontSize',
+    'subheadingFontSize',
+    'bodyFontSize',
+    'designPhilosophy',
+    'imageryStyle',
+    'characterStyle',
+    'brandGuidelinesPath',
+  ];
+  for (const k of keys) {
+    if (raw[k] !== undefined) out[k] = raw[k];
+  }
+  return out;
+}
+
 router.post('/idd-docx', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
@@ -262,7 +290,10 @@ router.post('/mockups-pptx', async (req, res) => {
     });
     allSpecs.sort(sortByScreenNoAsc);
 
-    const brandingData = branding || {};
+    const brandingData = {
+      ...(branding || {}),
+      ...pickBrandingOverride(req.body?.brandingOverride),
+    };
     const { filePath, filename } = await exportService.exportMockupsPptx(
       allSpecs,
       project.title,
@@ -355,7 +386,10 @@ router.post('/mockups-pptx-debug', async (req, res) => {
     };
 
     try {
-      const brandingData = branding || {};
+      const brandingData = {
+        ...(branding || {}),
+        ...pickBrandingOverride(req.body?.brandingOverride),
+      };
       const startedAt = Date.now();
       const result = await exportService.exportMockupsPptx(allSpecs, project?.title || 'Project', brandingData);
       return res.json({

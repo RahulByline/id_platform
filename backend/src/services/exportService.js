@@ -344,48 +344,71 @@ export async function exportMockupsPptx(specs, projectTitle, branding = {}) {
   const accent = toHex(branding.accentColor || '#F5A623');
   const textColor = toHex(branding.textColor || '#1F2937');
   const headerColor = toHex(branding.headerColor || '#111827');
+  const logoPath = typeof branding.logoPath === 'string' ? branding.logoPath : '';
+  const logoPlacement = String(branding.logoPlacement || 'top-left').toLowerCase();
 
   const pptx = new pptxgen();
-  pptx.title = projectTitle;
+  const deckTitle = resolvePptDeckTitle(projectTitle, specs);
+  pptx.title = deckTitle;
   pptx.author = 'ID Platform';
   pptx.layout = 'LAYOUT_16x9';
 
   for (const s of specs) {
     const screen = s.screen || {};
+    const spec = tryParseJson(s.specJson || '') || {};
     const st = String(screen.screenType || s.screenType || '').toLowerCase();
     const isTitleSlide = st.includes('intro') || st.includes('title');
     const screenTitle = screen.screenTitle ?? s.screenTitle ?? 'Slide';
-    const headerTitle = projectTitle || screen?.module?.title || 'Course Title';
+    const headerTitle = (screen?.module?.title || deckTitle || 'Course Title').trim();
+    const moduleNo = screen?.module?.moduleNo ?? null;
     const slide = pptx.addSlide();
     if (isTitleSlide) {
       drawPptTitleSlide(slide, {
         pptx,
         screenTitle,
+        moduleNo,
         accent,
         secondary,
         headerColor,
+        logoPath,
+        logoPlacement,
       });
     } else {
-      drawPptContentSlide(slide, {
+      await drawPptContentSlide(slide, {
         pptx,
         screen,
+        spec,
         screenTitle,
         headerTitle,
+        moduleNo,
         primary,
         secondary,
         accent,
         headerColor,
         textColor,
+        logoPath,
+        logoPlacement,
       });
     }
   }
 
-  const filename = `Mockups_${sanitizeFilename(projectTitle)}_${uuidv4().slice(0, 8)}.pptx`;
+  const filename = `Mockups_${sanitizeFilename(deckTitle)}_${uuidv4().slice(0, 8)}.pptx`;
   const filePath = path.join(EXPORT_DIR, filename);
   const buffer = await pptx.write({ outputType: 'nodebuffer' });
   await fs.writeFile(filePath, buffer);
 
   return { filePath, filename };
+}
+
+function resolvePptDeckTitle(projectTitle, specs = []) {
+  const raw = String(projectTitle || '').trim();
+  const looksUntitled = !raw || /^untitled project$/i.test(raw);
+  if (!looksUntitled) return raw;
+  const dotZero = specs.find((s) => String(s?.screen?.screenNo || s?.screenNo || '').endsWith('.0'));
+  const dotZeroTitle = String(dotZero?.screen?.screenTitle || dotZero?.screenTitle || '').trim();
+  if (dotZeroTitle) return dotZeroTitle;
+  const anyTitle = specs.find((s) => String(s?.screen?.screenTitle || s?.screenTitle || '').trim());
+  return String(anyTitle?.screen?.screenTitle || anyTitle?.screenTitle || raw || 'Project').trim();
 }
 
 function buildSlideBodyText(rawText, screenTitle) {
@@ -401,34 +424,62 @@ function buildSlideBodyText(rawText, screenTitle) {
     return line.toLowerCase() !== normalizedTitle;
   });
 
+  // Do not truncate body text for PPT export; rely on shrink-to-fit.
+  // This keeps all slide content visible by reducing font size when needed.
   const safeText = filtered.join('\n') || 'No content';
-  const clipped = safeText.length > 1400 ? `${safeText.slice(0, 1397)}...` : safeText;
-  const len = clipped.length;
+  const len = safeText.length;
+  const lineCount = filtered.length;
   let fontSize = 14;
   if (len > 450) fontSize = 13;
   if (len > 700) fontSize = 12;
   if (len > 950) fontSize = 11;
   if (len > 1200) fontSize = 10;
-  return { bodyText: clipped, fontSize };
+  if (len > 1700 || lineCount > 22) fontSize = 9;
+  if (len > 2400 || lineCount > 30) fontSize = 8;
+  if (len > 3200 || lineCount > 40) fontSize = 7;
+  return { bodyText: safeText, fontSize };
 }
 
 function drawPptTitleSlide(slide, theme) {
-  const { pptx, screenTitle, accent, secondary, headerColor } = theme;
+  const { pptx, screenTitle, moduleNo, accent, secondary, headerColor, logoPath, logoPlacement } = theme;
 
-  // Use ellipse (not rounded-rect) to match preview's organic curved shape.
+  // Title shape style: semi-circle with flat cut on the left,
+  // circular edge on the right, fully inside slide bounds.
   slide.addShape(pptx.ShapeType.ellipse, {
-    x: 0.16,
-    y: 0.22,
-    w: 5.30,
-    h: 5.10,
+    x: 0.0,
+    y: 0.18,
+    w: 6.25,
+    h: 5.35,
     fill: { color: accent },
     line: { color: accent, pt: 0 },
   });
+  // Mask a narrow left strip to create a flat left cut while keeping
+  // all geometry inside the slide canvas.
+  slide.addShape(pptx.ShapeType.rect, {
+    x: 0.0,
+    y: 0.18,
+    w: 1.15,
+    h: 5.35,
+    fill: { color: 'FFFFFF' },
+    line: { color: 'FFFFFF', pt: 0 },
+  });
+
+  if (moduleNo != null) {
+    slide.addText(`MODULE ${moduleNo}`, {
+      x: 1.44,
+      y: 2.36,
+      w: 4.2,
+      h: 0.2,
+      fontSize: 13,
+      bold: true,
+      color: headerColor,
+    });
+  }
 
   slide.addText(screenTitle, {
-    x: 0.35,
-    y: 2.7,
-    w: 4.5,
+    x: 1.39,
+    y: moduleNo != null ? 2.62 : 2.74,
+    w: 4.4,
     h: 1.1,
     fontSize: 20,
     bold: true,
@@ -495,12 +546,26 @@ function drawPptTitleSlide(slide, theme) {
     color: 'FFFFFF',
     align: 'center',
   });
+
+  addPptLogo(slide, { logoPath, logoPlacement });
 }
 
-function drawPptContentSlide(slide, theme) {
-  const { pptx, screen, screenTitle, headerTitle, primary, secondary, accent, headerColor, textColor } = theme;
+async function drawPptContentSlide(slide, theme) {
+  const { pptx, screen, spec, screenTitle, headerTitle, moduleNo, primary, secondary, accent, headerColor, textColor, logoPath, logoPlacement } = theme;
+  const logoPlacementText = String(logoPlacement || 'top-left').toLowerCase();
+  const logoOnRight = logoPlacementText.includes('right');
+  const logoOnCenter = logoPlacementText.includes('center');
+  const screenTypeRaw = String(screen?.screenType || '').toLowerCase();
+  const isFunFactSlide =
+    screenTypeRaw.includes('fun fact') || screenTypeRaw.includes('fun_fact') || screenTypeRaw === 'funfact';
   const ost = stripHtml(screen.ostText || '');
   const { bodyText, fontSize } = buildSlideBodyText(ost, screenTitle);
+  const graphsData = tryParseJson(screen.graphsOrTablesPrompt || '');
+  const hasGraphs = !!(graphsData && graphsData.type);
+  const layout = spec?.layout || 'content';
+  const hasImage = !!String(screen.imageGenerationPrompt || '').trim();
+  const imageFrame = spec?.imageFrame || (layout === 'topic' || (layout === 'contentWithTitle' && hasGraphs) ? 'rectangular' : 'circular');
+  const showMediaColumn = hasImage || (layout === 'contentWithTitle' && hasGraphs);
 
   slide.addShape(pptx.ShapeType.rect, {
     x: 0.2,
@@ -513,7 +578,7 @@ function drawPptContentSlide(slide, theme) {
   slide.addText(headerTitle, {
     x: 0.35,
     y: 0.28,
-    w: 8.4,
+    w: logoOnCenter ? 6.7 : logoOnRight ? 7.2 : 8.4,
     h: 0.26,
     fontSize: 15,
     bold: true,
@@ -539,49 +604,221 @@ function drawPptContentSlide(slide, theme) {
     color: 'FFFFFF',
     align: 'center',
   });
+  if (moduleNo != null) {
+    // Keep module badge outside header on top-right area, and avoid logo overlap.
+    const moduleBadgeX = logoOnRight ? 7.45 : 8.25;
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: moduleBadgeX,
+      y: 0.02,
+      w: 0.9,
+      h: 0.18,
+      rectRadius: 0.05,
+      fill: { color: 'FFFFFF', transparency: 8 },
+      line: { color: 'D8D8D8', pt: 0.5 },
+    });
+    slide.addText(`MODULE ${moduleNo}`, {
+      x: moduleBadgeX + 0.02,
+      y: 0.06,
+      w: 0.86,
+      h: 0.11,
+      fontSize: 6.5,
+      bold: true,
+      color: '777777',
+      align: 'center',
+    });
+  }
+  addPptLogo(slide, { logoPath, logoPlacement, context: 'content-header' });
 
-  slide.addText(screenTitle, {
-    x: 0.45,
-    y: 0.86,
-    w: 4.9,
-    h: 0.44,
-    fontSize: 17,
-    bold: true,
-    color: headerColor,
-    fit: 'shrink',
-  });
-  slide.addText(bodyText, {
-    x: 0.45,
-    y: 1.35,
-    w: 4.9,
-    h: 3.55,
-    fontSize,
-    color: textColor,
-    breakLine: true,
-    fit: 'shrink',
-    valign: 'top',
-    margin: 0.04,
-    lineSpacingMultiple: 1.04,
-  });
+  if (isFunFactSlide) {
+    drawPptFunFactSlide(slide, {
+      pptx,
+      screen,
+      screenTitle,
+      primary,
+      secondary,
+      accent,
+      headerColor,
+      textColor,
+    });
+    return;
+  }
 
-  slide.addShape(pptx.ShapeType.ellipse, {
-    x: 6.0,
-    y: 1.25,
-    w: 3.45,
-    h: 3.45,
-    fill: { color: 'FFFFFF' },
-    line: { color: primary, pt: 2 },
-  });
-  slide.addText('Image\n800x450px', {
-    x: 6.2,
-    y: 2.58,
-    w: 3.05,
-    h: 0.7,
-    fontSize: 11,
-    color: '999999',
-    align: 'center',
-    valign: 'mid',
-  });
+  // Match preview header variants
+  let contentStartY = 1.0;
+  if (layout === 'topic') {
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: 0.35,
+      y: 0.72,
+      w: 4.2,
+      h: 0.28,
+      rectRadius: 0.05,
+      fill: { color: accent },
+      line: { color: accent, pt: 0 },
+    });
+    slide.addText(screenTitle, {
+      x: 0.45,
+      y: 0.79,
+      w: 4.0,
+      h: 0.12,
+      fontSize: 10,
+      bold: true,
+      color: headerColor,
+      fit: 'shrink',
+    });
+    contentStartY = 1.12;
+  } else if (layout === 'contentWithTitle') {
+    slide.addShape(pptx.ShapeType.rect, {
+      x: 0.2,
+      y: 0.68,
+      w: 9.7,
+      h: 0.30,
+      fill: { color: secondary },
+      line: { color: secondary, pt: 0 },
+    });
+    slide.addText(screenTitle, {
+      x: 0.35,
+      y: 0.755,
+      w: 9.3,
+      h: 0.14,
+      fontSize: 12,
+      bold: true,
+      color: 'FFFFFF',
+      fit: 'shrink',
+    });
+    contentStartY = 1.08;
+  } else {
+    slide.addText(screenTitle, {
+      x: 0.45,
+      y: 0.86,
+      w: 8.95,
+      h: 0.30,
+      fontSize: 17,
+      bold: true,
+      color: headerColor,
+      fit: 'shrink',
+    });
+    contentStartY = 1.24;
+  }
+
+  const hasBottomGraph = hasGraphs && layout !== 'contentWithTitle';
+  const graphH = hasBottomGraph ? 1.5 : 0;
+  const topContentH = 5.1 - contentStartY - graphH;
+
+  if (showMediaColumn) {
+    const leftX = 0.35;
+    const leftW = 5.25;
+    const rightX = 5.75;
+    const rightW = 4.0;
+
+    // text area
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: leftX,
+      y: contentStartY,
+      w: leftW,
+      h: topContentH,
+      rectRadius: 0.04,
+      fill: { color: 'FFFFFF' },
+      line: { color: 'E2E2E2', pt: 1 },
+    });
+    slide.addText(bodyText, {
+      x: leftX + 0.14,
+      y: contentStartY + 0.14,
+      w: leftW - 0.28,
+      h: topContentH - 0.28,
+      fontSize,
+      color: textColor,
+      breakLine: true,
+      fit: 'shrink',
+      valign: 'top',
+      margin: 0.02,
+      lineSpacingMultiple: 1.04,
+    });
+
+    if (layout === 'contentWithTitle' && hasGraphs) {
+      await drawPptGraphBlock(slide, {
+        pptx,
+        data: graphsData,
+        x: rightX,
+        y: contentStartY,
+        w: rightW,
+        h: topContentH,
+        primary,
+        secondary,
+        headerColor,
+        textColor,
+      });
+    } else {
+      if (imageFrame === 'circular') {
+        slide.addShape(pptx.ShapeType.ellipse, {
+          x: rightX + 0.25,
+          y: contentStartY + 0.05,
+          w: rightW - 0.5,
+          h: topContentH - 0.1,
+          fill: { color: 'FFFFFF' },
+          line: { color: primary, pt: 2 },
+        });
+      } else {
+        slide.addShape(pptx.ShapeType.roundRect, {
+          x: rightX + 0.08,
+          y: contentStartY + 0.08,
+          w: rightW - 0.16,
+          h: topContentH - 0.16,
+          rectRadius: 0.03,
+          fill: { color: 'FFFFFF' },
+          line: { color: 'D8D8D8', pt: 1, dash: 'dash' },
+        });
+      }
+      slide.addText('Image\n800x450px', {
+        x: rightX + 0.25,
+        y: contentStartY + (topContentH * 0.42),
+        w: rightW - 0.5,
+        h: 0.45,
+        fontSize: 10,
+        color: '999999',
+        align: 'center',
+        valign: 'mid',
+      });
+    }
+  } else {
+    // full-width content when no image/media (preview behavior)
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: 0.35,
+      y: contentStartY,
+      w: 9.4,
+      h: topContentH,
+      rectRadius: 0.04,
+      fill: { color: 'FFFFFF' },
+      line: { color: 'E2E2E2', pt: 1 },
+    });
+    slide.addText(bodyText, {
+      x: 0.5,
+      y: contentStartY + 0.14,
+      w: 9.1,
+      h: topContentH - 0.28,
+      fontSize,
+      color: textColor,
+      breakLine: true,
+      fit: 'shrink',
+      valign: 'top',
+      margin: 0.02,
+      lineSpacingMultiple: 1.04,
+    });
+  }
+
+  if (hasBottomGraph) {
+    await drawPptGraphBlock(slide, {
+      pptx,
+      data: graphsData,
+      x: 0.35,
+      y: 5.1 - graphH,
+      w: 9.4,
+      h: graphH - 0.02,
+      primary,
+      secondary,
+      headerColor,
+      textColor,
+    });
+  }
 
   slide.addShape(pptx.ShapeType.rect, {
     x: 0.2,
@@ -629,6 +866,359 @@ function drawPptContentSlide(slide, theme) {
     color: 'FFFFFF',
     align: 'center',
   });
+}
+
+function addPptLogo(slide, opts = {}) {
+  const logoPath = String(opts.logoPath || '').trim();
+  if (!logoPath) return;
+  const placement = String(opts.logoPlacement || 'top-left').toLowerCase();
+  const context = String(opts.context || '').toLowerCase();
+  const inContentHeader = context === 'content-header';
+  const w = inContentHeader ? 1.05 : 1.15;
+  const h = inContentHeader ? 0.28 : 0.42;
+  let x = 0.30;
+  if (placement.includes('center')) x = inContentHeader ? 4.45 : 4.45;
+  else if (placement.includes('right')) x = inContentHeader ? 7.95 : 8.55;
+  const y = inContentHeader ? 0.24 : 0.08;
+  try {
+    slide.addImage({ path: logoPath, x, y, w, h });
+  } catch (e) {
+    logger.warn('PPT logo render failed:', e?.message);
+  }
+}
+
+function drawPptFunFactSlide(slide, theme) {
+  const { pptx, screen, screenTitle, primary, secondary, accent, headerColor, textColor } = theme;
+  const ost = stripHtml(screen?.ostText || '');
+  const factText = ost
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(' ')
+    .trim() || String(screenTitle || 'Interesting fun fact').trim();
+
+  // Body background area below header (matches preview emphasis area).
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 0.2,
+    y: 0.72,
+    w: 9.7,
+    h: 4.72,
+    rectRadius: 0.05,
+    fill: { color: 'FFFFFF' },
+    line: { color: 'ECECEC', pt: 0.5 },
+  });
+
+  // Top-left "Fun Fact" badge.
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 0.55,
+    y: 0.86,
+    w: 1.25,
+    h: 0.34,
+    rectRadius: 0.06,
+    fill: { color: accent },
+    line: { color: accent, pt: 0 },
+  });
+  slide.addText('Fun Fact', {
+    x: 0.55,
+    y: 0.955,
+    w: 1.25,
+    h: 0.14,
+    fontSize: 10,
+    bold: true,
+    color: headerColor,
+    align: 'center',
+  });
+
+  // Center callout card.
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 1.15,
+    y: 1.45,
+    w: 7.8,
+    h: 2.95,
+    rectRadius: 0.12,
+    fill: { color: 'FFFFFF' },
+    line: { color: secondary, pt: 1.25 },
+    shadow: { type: 'outer', color: primary, blur: 2, angle: 45, distance: 1, opacity: 0.2 },
+  });
+
+  slide.addText('“', {
+    x: 1.35,
+    y: 1.68,
+    w: 7.4,
+    h: 0.35,
+    fontSize: 40,
+    bold: true,
+    color: primary,
+    align: 'center',
+  });
+
+  const textLength = factText.length;
+  let factFontSize = 23;
+  if (textLength > 220) factFontSize = 19;
+  if (textLength > 340) factFontSize = 16;
+  if (textLength > 520) factFontSize = 14;
+
+  slide.addText(factText, {
+    x: 1.5,
+    y: 2.05,
+    w: 7.1,
+    h: 1.6,
+    fontSize: factFontSize,
+    bold: true,
+    color: headerColor || textColor,
+    align: 'center',
+    valign: 'mid',
+    fit: 'shrink',
+  });
+
+  slide.addText('”', {
+    x: 1.35,
+    y: 3.55,
+    w: 7.4,
+    h: 0.35,
+    fontSize: 40,
+    bold: true,
+    color: primary,
+    align: 'center',
+  });
+
+  // Bottom-right pill.
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x: 8.0,
+    y: 4.9,
+    w: 1.65,
+    h: 0.36,
+    rectRadius: 0.18,
+    fill: { color: secondary },
+    line: { color: secondary, pt: 0 },
+  });
+  slide.addText('DID YOU KNOW?', {
+    x: 8.02,
+    y: 5.01,
+    w: 1.61,
+    h: 0.14,
+    fontSize: 8.5,
+    bold: true,
+    color: 'FFFFFF',
+    align: 'center',
+  });
+}
+
+async function drawPptGraphBlock(slide, opts) {
+  const { pptx, data, x, y, w, h, primary, secondary, headerColor, textColor } = opts;
+  const type = String(data?.type || '').toLowerCase();
+
+  slide.addShape(pptx.ShapeType.roundRect, {
+    x,
+    y,
+    w,
+    h,
+    rectRadius: 0.08,
+    fill: { color: 'FDFDFD' },
+    line: { color: 'D9D9D9', pt: 1 },
+  });
+
+  if (data?.title) {
+    slide.addText(String(data.title).slice(0, 120), {
+      x: x + 0.15,
+      y: y + 0.12,
+      w: w - 0.3,
+      h: 0.2,
+      fontSize: 11,
+      bold: true,
+      color: headerColor,
+    });
+  }
+
+  if (type === 'flowchart') {
+    const pngData = await fetchMermaidPngDataUri(data?.mermaid || '');
+    if (pngData) {
+      // Use rendered Mermaid image to match preview diagram structure exactly.
+      slide.addImage({
+        data: pngData,
+        x: x + 0.18,
+        y: y + 0.38,
+        w: w - 0.36,
+        h: h - 0.5,
+      });
+      return;
+    }
+    drawPptFlowchart(slide, {
+      pptx,
+      mermaid: data?.mermaid || '',
+      x: x + 0.25,
+      y: y + 0.45,
+      w: w - 0.5,
+      h: h - 0.6,
+      primary,
+      textColor,
+    });
+    return;
+  }
+
+  if (type === 'bar' && Array.isArray(data?.labels) && Array.isArray(data?.values)) {
+    const labels = data.labels.slice(0, 6);
+    const values = data.values.slice(0, 6).map((v) => Number(v) || 0);
+    const max = Math.max(1, ...values);
+    labels.forEach((label, i) => {
+      const yy = y + 0.45 + i * 0.45;
+      slide.addText(String(label).slice(0, 20), {
+        x: x + 0.2,
+        y: yy + 0.05,
+        w: 1.2,
+        h: 0.2,
+        fontSize: 8,
+        color: textColor,
+      });
+      slide.addShape(pptx.ShapeType.roundRect, {
+        x: x + 1.45,
+        y: yy,
+        w: ((w - 1.8) * values[i]) / max,
+        h: 0.22,
+        rectRadius: 0.02,
+        fill: { color: i % 2 === 0 ? secondary : primary },
+        line: { color: 'FFFFFF', pt: 0 },
+      });
+    });
+    return;
+  }
+
+  if (type === 'table') {
+    const headers = Array.isArray(data?.headers) ? data.headers.map((v) => String(v ?? '').trim()) : [];
+    const bodyRows = Array.isArray(data?.rows) ? data.rows : [];
+    const normalizedRows = bodyRows
+      .map((r) => (Array.isArray(r) ? r : [r]).map((c) => String(c ?? '').trim()))
+      .filter((r) => r.length > 0)
+      .slice(0, 12);
+
+    const colCount = Math.max(
+      1,
+      headers.length || normalizedRows.reduce((m, r) => Math.max(m, r.length), 0)
+    );
+
+    const headerRow =
+      headers.length > 0
+        ? headers.slice(0, colCount)
+        : Array.from({ length: colCount }, (_, i) => `Column ${i + 1}`);
+
+    const rows = [headerRow, ...normalizedRows.map((r) => r.slice(0, colCount))];
+    const rowH = Math.max(0.18, Math.min(0.32, (h - 0.46) / Math.max(1, rows.length)));
+
+    // addTable provides real tabular structure in PPT, matching preview intent.
+    slide.addTable(rows, {
+      x: x + 0.16,
+      y: y + 0.38,
+      w: w - 0.32,
+      h: h - 0.5,
+      rowH,
+      margin: 0.02,
+      fontSize: 8.5,
+      color: textColor,
+      border: { type: 'solid', color: 'D9E5E8', pt: 1 },
+      fill: 'FFFFFF',
+      valign: 'middle',
+      autoFit: true,
+    });
+    return;
+  }
+
+  // pie / unknown fallback
+  const txt = formatGraphsOrTablesForExport(data).slice(0, 1800);
+  slide.addText(txt || 'Graph/Table', {
+    x: x + 0.2,
+    y: y + 0.42,
+    w: w - 0.4,
+    h: h - 0.52,
+    fontSize: 9,
+    color: textColor,
+    breakLine: true,
+    fit: 'shrink',
+    valign: 'top',
+  });
+}
+
+async function fetchMermaidPngDataUri(mermaidText) {
+  const text = String(mermaidText || '').trim();
+  if (!text) return null;
+  try {
+    // Mermaid Ink renders the exact Mermaid graph to image.
+    const encoded = Buffer.from(text, 'utf8').toString('base64url');
+    const url = `https://mermaid.ink/img/${encoded}?type=png&bgColor=white`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const arr = await res.arrayBuffer();
+    const b64 = Buffer.from(arr).toString('base64');
+    return `data:image/png;base64,${b64}`;
+  } catch (e) {
+    logger.warn('Mermaid image fetch failed, falling back to simple flowchart:', e?.message);
+    return null;
+  }
+}
+
+function drawPptFlowchart(slide, opts) {
+  const { pptx, mermaid, x, y, w, h, primary, textColor } = opts;
+  const steps = extractFlowchartSteps(mermaid);
+  const count = Math.max(1, Math.min(steps.length, 6));
+  const boxW = Math.min(2.2, w * 0.52);
+  const gap = Math.max(0.12, (h - count * 0.45) / Math.max(1, count - 1));
+  const startX = x + (w - boxW) / 2;
+
+  for (let i = 0; i < count; i++) {
+    const yy = y + i * (0.45 + gap);
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: startX,
+      y: yy,
+      w: boxW,
+      h: 0.45,
+      rectRadius: 0.04,
+      fill: { color: 'FFFFFF' },
+      line: { color: 'AFAFAF', pt: 1 },
+    });
+    slide.addText(steps[i], {
+      x: startX + 0.06,
+      y: yy + 0.13,
+      w: boxW - 0.12,
+      h: 0.2,
+      fontSize: 9,
+      color: textColor,
+      align: 'center',
+      fit: 'shrink',
+    });
+    if (i < count - 1) {
+      const y1 = yy + 0.45;
+      const y2 = yy + 0.45 + gap - 0.03;
+      slide.addShape(pptx.ShapeType.line, {
+        x: startX + boxW / 2,
+        y: y1,
+        w: 0,
+        h: Math.max(0.02, y2 - y1),
+        line: { color: primary, pt: 1.2, beginArrowType: 'none', endArrowType: 'triangle' },
+      });
+    }
+  }
+}
+
+function extractFlowchartSteps(mermaidText) {
+  const raw = String(mermaidText || '');
+  const labels = [];
+  const push = (v) => {
+    const t = String(v || '').replace(/["'`]/g, '').trim();
+    if (!t) return;
+    if (!labels.includes(t)) labels.push(t);
+  };
+  // capture labels like A[Start], B(Prep), C{Decision}
+  const bracketMatches = raw.matchAll(/[\[\(\{]([^\]\)\}]{1,80})[\]\)\}]/g);
+  for (const m of bracketMatches) push(m[1]);
+  // capture arrows like A-->B where labels may be plain words
+  const arrowMatches = raw.matchAll(/([A-Za-z0-9 _-]{2,40})\s*--?>\s*([A-Za-z0-9 _-]{2,40})/g);
+  for (const m of arrowMatches) {
+    push(m[1]);
+    push(m[2]);
+  }
+  if (!labels.length) {
+    return ['Start', 'Preparation', 'Process', 'Finish'];
+  }
+  return labels.slice(0, 6);
 }
 
 function createHeaderCell(text) {

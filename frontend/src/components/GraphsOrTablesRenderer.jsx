@@ -7,6 +7,67 @@ mermaid.initialize({
   securityLevel: 'loose',
 });
 
+function normalizeMermaidDefinition(input) {
+  const src = String(input || '').trim();
+  if (!src) return src;
+
+  // Typical valid starts
+  if (/^(graph|flowchart)\s+/i.test(src)) return src;
+
+  // If only direction is provided, prepend graph.
+  if (/^(TD|LR|RL|BT)\b/i.test(src)) return `graph ${src}`;
+
+  // Common AI typo like "rr TD ..." / "gr TD ..." -> normalize.
+  if (/^[a-z]{2,}\s+(TD|LR|RL|BT)\b/i.test(src)) {
+    return src.replace(/^[a-z]{2,}\s+(TD|LR|RL|BT)\b/i, 'graph $1');
+  }
+
+  return src;
+}
+
+function extractFlowSteps(mermaidText) {
+  const src = String(mermaidText || '');
+  if (!src.trim()) return [];
+  const lines = src
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .filter((l) => !/^(graph|flowchart)\b/i.test(l))
+    .filter((l) => !/^%%/.test(l));
+
+  const labels = [];
+  const seen = new Set();
+
+  const add = (txt) => {
+    const v = String(txt || '').replace(/^["']|["']$/g, '').trim();
+    if (!v) return;
+    if (seen.has(v)) return;
+    seen.add(v);
+    labels.push(v);
+  };
+
+  for (const line of lines) {
+    const quoted = line.match(/"([^"]+)"/g);
+    if (quoted?.length) {
+      quoted.forEach((q) => add(q));
+      continue;
+    }
+    const bracketed = [...line.matchAll(/\[(.*?)\]|\((.*?)\)|\{(.*?)\}/g)];
+    if (bracketed.length) {
+      bracketed.forEach((m) => add(m[1] || m[2] || m[3]));
+      continue;
+    }
+    const plainNodes = line
+      .replace(/-->|->|---|==>|=>/g, ' ')
+      .split(/\s+/)
+      .map((p) => p.trim())
+      .filter((p) => /^[A-Za-z0-9_]+$/.test(p));
+    plainNodes.forEach((n) => add(n));
+  }
+
+  return labels.slice(0, 12);
+}
+
 export default function GraphsOrTablesRenderer({ dataJson, className = '', branding = {} }) {
   const primary = branding.primaryColor || '#3C1053';
   const secondary = branding.secondaryColor || '#44A5B8';
@@ -31,10 +92,21 @@ export default function GraphsOrTablesRenderer({ dataJson, className = '', brand
   useEffect(() => {
     if (type === 'flowchart' && data.mermaid) {
       const id = 'mermaid-' + Math.random().toString(36).slice(2);
+      const raw = String(data.mermaid || '');
+      const normalized = normalizeMermaidDefinition(raw);
+
+      setError(null);
+      setSvg(null);
+
       mermaid
-        .render(id, data.mermaid)
+        .render(id, raw)
         .then(({ svg: s }) => setSvg(s))
-        .catch((err) => setError(err.message));
+        .catch(() =>
+          mermaid
+            .render(`${id}-fixed`, normalized)
+            .then(({ svg: s }) => setSvg(s))
+            .catch((err) => setError(err.message))
+        );
     }
   }, [type, data?.mermaid]);
 
@@ -134,7 +206,34 @@ export default function GraphsOrTablesRenderer({ dataJson, className = '', brand
   }
 
   if (type === 'flowchart' && data.mermaid) {
-    if (error) return <div className="text-sm" style={{ color: primary }}>Flowchart error: {error}</div>;
+    if (error) {
+      const fallbackSteps = extractFlowSteps(data.mermaid);
+      return (
+        <div className={`rounded-lg bg-white p-4 ${className}`} style={{ border: `1px solid ${secondary}40` }}>
+          {title && <div className="font-semibold text-sm mb-3" style={{ color: headerColor }}>{title}</div>}
+          <div className="text-xs mb-3" style={{ color: primary }}>
+            Flowchart auto-recovered from invalid syntax.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(fallbackSteps.length ? fallbackSteps : ['Start', 'Process', 'End']).map((step, idx, arr) => (
+              <div key={`${step}-${idx}`} className="flex items-center gap-2">
+                <div
+                  className="px-3 py-1.5 rounded-md text-xs font-medium"
+                  style={{ background: `${secondary}15`, color: textColor, border: `1px solid ${secondary}40` }}
+                >
+                  {step}
+                </div>
+                {idx < arr.length - 1 && (
+                  <span className="text-xs font-mono" style={{ color: primary }}>
+                    -&gt;
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
     return (
       <div className={`overflow-x-auto rounded-lg bg-white p-4 ${className}`} style={{ border: `1px solid ${secondary}40` }}>
         {title && <div className="font-semibold text-sm mb-4" style={{ color: headerColor }}>{title}</div>}

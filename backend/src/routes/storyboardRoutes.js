@@ -3,6 +3,8 @@ import { query, queryOne, execute } from '../lib/db.js';
 import * as aiService from '../services/aiService.js';
 import { logger } from '../utils/logger.js';
 import { stripHtml } from '../utils/htmlUtils.js';
+import { parseFile } from '../services/fileParserService.js';
+import path from 'path';
 
 const router = Router({ mergeParams: true });
 
@@ -18,6 +20,158 @@ async function ensureProjectAccess(req, res, next) {
 }
 
 router.use(ensureProjectAccess);
+
+function toArraySafe(raw) {
+  if (raw == null) return [];
+  if (Array.isArray(raw)) return raw;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function buildFunFactScreen(mod, topics) {
+  const topicTitles = (topics || [])
+    .map((t) => String(t?.title || '').trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  const objectiveHints = toArraySafe(mod?.learningObjectivesJson)
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  const subtitle = topicTitles.length
+    ? `Key insight from ${topicTitles.join(', ')}`
+    : objectiveHints.length
+      ? `Key insight: ${objectiveHints[0]}`
+      : `Key insight from ${mod?.title || 'this module'}`;
+  return {
+    projectId: mod.projectId,
+    moduleId: mod.id,
+    topicId: null,
+    screenNo: `${mod.moduleNo}.98`,
+    screenTitle: `${mod.title} - Fun Fact`,
+    screenType: 'Fun Fact',
+    bloomLevel: null,
+    estimatedTimeSeconds: 45,
+    ostText: `Fun Fact:\n${subtitle}`,
+    voScript: null,
+    developerNotes: null,
+    visualDesignNotes: null,
+    reviewStatus: 'draft',
+    gapFlag: false,
+  };
+}
+
+function buildCourseRecapScreen(projectId, modules) {
+  const toList = (raw) => {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const moduleBlocks = (modules || []).map((mod) => {
+    const modNo = mod?.moduleNo ?? '?';
+    const modTitle = String(mod?.title || '').trim() || `Module ${modNo}`;
+    const topicLines = [];
+    for (const topic of mod?.topics || []) {
+      const topicTitle = String(topic?.title || '').trim();
+      if (!topicTitle) continue;
+      topicLines.push(`- ${topicTitle}`);
+      const points = toList(topic?.keyLearningPointsJson)
+        .map((p) => String(p || '').trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      for (const point of points) {
+        topicLines.push(`  • ${point}`);
+      }
+    }
+    return [
+      `Module ${modNo}: ${modTitle}`,
+      ...(topicLines.length ? topicLines : ['- Key concepts reviewed and reinforced']),
+    ];
+  });
+
+  const ostText = [
+    'Course Recap - Complete Learning Summary',
+    '',
+    'This course covered the following modules and learning points:',
+    '',
+    ...moduleBlocks.flatMap((b) => [...b, '']),
+    'Review these highlights before final completion and assessment.',
+  ].join('\n');
+
+  const voScript = [
+    'This is your complete course recap.',
+    ...moduleBlocks.map((b) => b[0]),
+    'Please review the key topic points to reinforce learning outcomes before moving ahead.',
+  ].join(' ');
+
+  return {
+    projectId,
+    moduleId: null,
+    topicId: null,
+    screenNo: '999.0',
+    screenTitle: 'Course Recap - All Modules',
+    screenType: 'Recap',
+    bloomLevel: null,
+    estimatedTimeSeconds: 120,
+    ostText,
+    voScript,
+    developerNotes: 'Auto-generated recap screen summarizing all modules.',
+    visualDesignNotes: 'Use clear recap layout with concise module-wise summary points.',
+    reviewStatus: 'draft',
+    gapFlag: false,
+  };
+}
+
+function buildStoryboardFallbackPayload(screen) {
+  const title = String(screen?.screenTitle || 'Storyboard Screen').trim();
+  const type = String(screen?.screenType || 'Content').trim();
+  const baseOst = [
+    `${title}`,
+    `${type} screen content summary`,
+    'Key learning point 1',
+    'Key learning point 2',
+  ].join('\n');
+  const baseVo = `This screen covers ${title}. It explains the core points clearly and supports learner understanding.`;
+  return {
+    ostText: baseOst,
+    voScript: baseVo,
+    developerNotes: `Implement as a ${type.toLowerCase()} screen with clear progression and interactions if needed.`,
+    visualDesignNotes: 'Use clean layout, strong hierarchy, and accessible visual contrast.',
+    imageGenerationPrompt: `Create a professional e-learning visual for "${title}" related to ${type}.`,
+    imageAltText: `${title} visual aid`.slice(0, 125),
+    imagePlacement: { size: '800×450px', alignment: 'center' },
+    graphsOrTables: null,
+    estimatedTimeSeconds: screen?.estimatedTimeSeconds || 60,
+  };
+}
+
+function normalizeStoryboardPayload(screen, json) {
+  const fallback = buildStoryboardFallbackPayload(screen);
+  const safe = json && typeof json === 'object' ? json : {};
+  const imgAlt = stripHtml(String(safe.imageAltText ?? fallback.imageAltText)).slice(0, 125);
+  return {
+    ostText: stripHtml(String(safe.ostText ?? fallback.ostText)),
+    voScript: stripHtml(String(safe.voScript ?? fallback.voScript)),
+    developerNotes: stripHtml(String(safe.developerNotes ?? fallback.developerNotes)),
+    visualDesignNotes: stripHtml(String(safe.visualDesignNotes ?? fallback.visualDesignNotes)),
+    imageGenerationPrompt: stripHtml(String(safe.imageGenerationPrompt ?? fallback.imageGenerationPrompt)),
+    imageAltText: imgAlt,
+    mediaPlaceholdersJson: (safe.imagePlacement ?? fallback.imagePlacement)
+      ? JSON.stringify({ image: safe.imagePlacement ?? fallback.imagePlacement })
+      : null,
+    graphsOrTablesPrompt: safe.graphsOrTables != null ? JSON.stringify(safe.graphsOrTables) : '',
+    estimatedTimeSeconds: safe.estimatedTimeSeconds ?? fallback.estimatedTimeSeconds,
+  };
+}
 
 const SCREEN_SELECT = `ss.id, ss.project_id AS projectId, ss.module_id AS moduleId, ss.topic_id AS topicId, ss.screen_no AS screenNo,
   ss.screen_title AS screenTitle, ss.screen_type AS screenType, ss.bloom_level AS bloomLevel,
@@ -111,10 +265,66 @@ async function listScreensWithRelations(projectId) {
   return rows.map(mapScreenJoinRow);
 }
 
+async function loadGuidelineContext(projectId) {
+  const row = await queryOne(
+    `SELECT accessibility_guideline_path AS accessibilityGuidelinePath,
+            accessibility_guideline_name AS accessibilityGuidelineName,
+            content_guideline_path AS contentGuidelinePath,
+            content_guideline_name AS contentGuidelineName
+     FROM Project WHERE id = ? LIMIT 1`,
+    [projectId]
+  );
+
+  const toList = (value) => {
+    if (!value) return [];
+    if (Array.isArray(value)) return value.filter(Boolean);
+    const raw = String(value).trim();
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+    } catch {}
+    return [raw];
+  };
+
+  const parseGuideline = async (filePathOrList) => {
+    const filePaths = toList(filePathOrList);
+    if (!filePaths.length) return '';
+    try {
+      const allTexts = [];
+      for (const fp of filePaths) {
+        const ext = path.extname(fp || '').toLowerCase();
+        const chunks = await parseFile(fp, ext);
+        const text = (chunks || [])
+          .map((c) => String(c?.text || '').trim())
+          .filter(Boolean)
+          .join('\n\n');
+        if (text) allTexts.push(text);
+      }
+      return allTexts.join('\n\n---\n\n').slice(0, 30000);
+    } catch (err) {
+      logger.warn('Guideline parse failed:', err.message);
+      return '';
+    }
+  };
+
+  const [accessibilityGuidelineText, designGuidelineText] = await Promise.all([
+    parseGuideline(row?.accessibilityGuidelinePath),
+    parseGuideline(row?.contentGuidelinePath),
+  ]);
+
+  return {
+    accessibilityGuidelineName: toList(row?.accessibilityGuidelineName).join(', ') || null,
+    designGuidelineName: toList(row?.contentGuidelineName).join(', ') || null,
+    accessibilityGuidelineText,
+    designGuidelineText,
+  };
+}
+
 router.post('/generate-storyboard', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const [modules, idd] = await Promise.all([
+    const [modules, idd, guidelineContext] = await Promise.all([
       (async () => {
         const mods = await query(
           `SELECT id, project_id AS projectId, module_no AS moduleNo, title, description,
@@ -184,6 +394,9 @@ router.post('/generate-storyboard', async (req, res) => {
           });
         });
       }
+      // Add one auto-generated "Fun Fact" screen per module so storyboard
+      // and downstream mockups include an engaging break/interlude slide.
+      screens.push(buildFunFactScreen(mod, mod.topics || []));
       screenNo++;
       screens.push({
         projectId,
@@ -202,6 +415,8 @@ router.post('/generate-storyboard', async (req, res) => {
         gapFlag: false,
       });
     }
+    // Add one final recap screen at the end with all module summaries.
+    screens.push(buildCourseRecapScreen(projectId, modules));
     await execute(`DELETE FROM StoryboardScreen WHERE project_id = ?`, [projectId]);
     for (const s of screens) {
       await execute(
@@ -251,7 +466,7 @@ router.post('/generate-storyboard', async (req, res) => {
 router.post('/generate-storyboard-with-content', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const [modules, idd] = await Promise.all([
+    const [modules, idd, guidelineContext] = await Promise.all([
       (async () => {
         const mods = await query(
           `SELECT id, project_id AS projectId, module_no AS moduleNo, title, description,
@@ -275,6 +490,7 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
         `SELECT * FROM IddDocument WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
         [projectId]
       ),
+      loadGuidelineContext(projectId),
     ]);
     if (!modules.length) {
       return res.status(400).json({
@@ -320,6 +536,9 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
           });
         });
       }
+      // Add one auto-generated "Fun Fact" screen per module so storyboard
+      // and downstream mockups include an engaging break/interlude slide.
+      screens.push(buildFunFactScreen(mod, mod.topics || []));
       screens.push({
         projectId,
         moduleId: mod.id,
@@ -337,6 +556,8 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
         gapFlag: false,
       });
     }
+    // Add one final recap screen at the end with all module summaries.
+    screens.push(buildCourseRecapScreen(projectId, modules));
 
     await execute(`DELETE FROM StoryboardScreen WHERE project_id = ?`, [projectId]);
     const created = [];
@@ -381,9 +602,33 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
       for (let attempt = 1; attempt <= retries; attempt++) {
         try {
           const fullScreen = await findScreenWithRelations(screen.id);
-          const prompt = aiService.buildStoryboardPrompt(fullScreen, outline, idd);
+          const prompt = aiService.buildStoryboardPrompt(fullScreen, outline, idd, guidelineContext);
           const { json } = await aiService.generateContent(prompt, {}, 'storyboard_screen');
-          if (json?.ostText != null || json?.voScript != null) {
+          const payload = normalizeStoryboardPayload(screen, json);
+          await execute(
+            `UPDATE StoryboardScreen SET
+              ost_text = ?, vo_script = ?, developer_notes = ?, visual_design_notes = ?,
+              image_generation_prompt = ?, image_alt_text = ?, media_placeholders_json = ?,
+              graphs_or_tables_prompt = ?, estimated_time_seconds = ?
+             WHERE id = ?`,
+            [
+              payload.ostText,
+              payload.voScript,
+              payload.developerNotes,
+              payload.visualDesignNotes,
+              payload.imageGenerationPrompt,
+              payload.imageAltText,
+              payload.mediaPlaceholdersJson,
+              payload.graphsOrTablesPrompt,
+              payload.estimatedTimeSeconds,
+              screen.id,
+            ]
+          );
+          return true;
+        } catch (aiErr) {
+          logger.warn(`AI content failed for screen ${screen.screenNo} (attempt ${attempt}/${retries}):`, aiErr.message);
+          if (attempt === retries) {
+            const payload = normalizeStoryboardPayload(screen, null);
             await execute(
               `UPDATE StoryboardScreen SET
                 ost_text = ?, vo_script = ?, developer_notes = ?, visual_design_notes = ?,
@@ -391,23 +636,20 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
                 graphs_or_tables_prompt = ?, estimated_time_seconds = ?
                WHERE id = ?`,
               [
-                stripHtml(String(json.ostText ?? '')),
-                stripHtml(String(json.voScript ?? '')),
-                stripHtml(String(json.developerNotes ?? '')),
-                stripHtml(String(json.visualDesignNotes ?? '')),
-                stripHtml(String(json.imageGenerationPrompt ?? '')),
-                stripHtml(String(json.imageAltText ?? '')).slice(0, 500),
-                json.imagePlacement ? JSON.stringify({ image: json.imagePlacement }) : null,
-                json.graphsOrTables != null ? JSON.stringify(json.graphsOrTables) : '',
-                json.estimatedTimeSeconds ?? screen.estimatedTimeSeconds,
+                payload.ostText,
+                payload.voScript,
+                payload.developerNotes,
+                payload.visualDesignNotes,
+                payload.imageGenerationPrompt,
+                payload.imageAltText,
+                payload.mediaPlaceholdersJson,
+                payload.graphsOrTablesPrompt,
+                payload.estimatedTimeSeconds,
                 screen.id,
               ]
             );
-            return true;
+            return false;
           }
-        } catch (aiErr) {
-          logger.warn(`AI content failed for screen ${screen.screenNo} (attempt ${attempt}/${retries}):`, aiErr.message);
-          if (attempt === retries) return false;
           await new Promise((r) => setTimeout(r, 2000));
         }
       }
@@ -415,6 +657,8 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
     };
 
     for (const screen of created) {
+      // Keep recap deterministic and comprehensive; do not replace with shorter AI output.
+      if (String(screen?.screenType || '').toLowerCase() === 'recap') continue;
       await generateForScreen(screen);
     }
 
@@ -431,7 +675,7 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
 router.post('/regenerate-empty-content', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const [modules, idd, screens] = await Promise.all([
+    const [modules, idd, screens, guidelineContext] = await Promise.all([
       (async () => {
         const mods = await query(
           `SELECT id, project_id AS projectId, module_no AS moduleNo, title, description,
@@ -456,6 +700,7 @@ router.post('/regenerate-empty-content', async (req, res) => {
         [projectId]
       ),
       listScreensWithRelations(projectId),
+      loadGuidelineContext(projectId),
     ]);
     const emptyScreens = screens.filter((s) => !s.ostText?.trim() && !s.voScript?.trim());
     if (emptyScreens.length === 0) {
@@ -466,9 +711,33 @@ router.post('/regenerate-empty-content', async (req, res) => {
       for (let attempt = 1; attempt <= retries; attempt++) {
         try {
           const fullScreen = await findScreenWithRelations(screen.id);
-          const prompt = aiService.buildStoryboardPrompt(fullScreen, modules, idd);
+          const prompt = aiService.buildStoryboardPrompt(fullScreen, modules, idd, guidelineContext);
           const { json } = await aiService.generateContent(prompt, {}, 'storyboard_screen');
-          if (json?.ostText != null || json?.voScript != null) {
+          const payload = normalizeStoryboardPayload(screen, json);
+          await execute(
+            `UPDATE StoryboardScreen SET
+              ost_text = ?, vo_script = ?, developer_notes = ?, visual_design_notes = ?,
+              image_generation_prompt = ?, image_alt_text = ?, media_placeholders_json = ?,
+              graphs_or_tables_prompt = ?, estimated_time_seconds = ?
+             WHERE id = ?`,
+            [
+              payload.ostText,
+              payload.voScript,
+              payload.developerNotes,
+              payload.visualDesignNotes,
+              payload.imageGenerationPrompt,
+              payload.imageAltText,
+              payload.mediaPlaceholdersJson,
+              payload.graphsOrTablesPrompt,
+              payload.estimatedTimeSeconds,
+              screen.id,
+            ]
+          );
+          return true;
+        } catch (aiErr) {
+          logger.warn(`AI content failed for screen ${screen.screenNo} (attempt ${attempt}/${retries}):`, aiErr.message);
+          if (attempt === retries) {
+            const payload = normalizeStoryboardPayload(screen, null);
             await execute(
               `UPDATE StoryboardScreen SET
                 ost_text = ?, vo_script = ?, developer_notes = ?, visual_design_notes = ?,
@@ -476,23 +745,20 @@ router.post('/regenerate-empty-content', async (req, res) => {
                 graphs_or_tables_prompt = ?, estimated_time_seconds = ?
                WHERE id = ?`,
               [
-                stripHtml(String(json.ostText ?? '')),
-                stripHtml(String(json.voScript ?? '')),
-                stripHtml(String(json.developerNotes ?? '')),
-                stripHtml(String(json.visualDesignNotes ?? '')),
-                stripHtml(String(json.imageGenerationPrompt ?? '')),
-                stripHtml(String(json.imageAltText ?? '')).slice(0, 500),
-                json.imagePlacement ? JSON.stringify({ image: json.imagePlacement }) : null,
-                json.graphsOrTables != null ? JSON.stringify(json.graphsOrTables) : '',
-                json.estimatedTimeSeconds ?? screen.estimatedTimeSeconds,
+                payload.ostText,
+                payload.voScript,
+                payload.developerNotes,
+                payload.visualDesignNotes,
+                payload.imageGenerationPrompt,
+                payload.imageAltText,
+                payload.mediaPlaceholdersJson,
+                payload.graphsOrTablesPrompt,
+                payload.estimatedTimeSeconds,
                 screen.id,
               ]
             );
-            return true;
+            return false;
           }
-        } catch (aiErr) {
-          logger.warn(`AI content failed for screen ${screen.screenNo} (attempt ${attempt}/${retries}):`, aiErr.message);
-          if (attempt === retries) return false;
           await new Promise((r) => setTimeout(r, 2000));
         }
       }

@@ -7,6 +7,7 @@ import Dashboard from './pages/Dashboard';
 import ProjectWizard from './pages/ProjectWizard';
 import Stage1Page from './pages/Stage1Page';
 import Stage2Page from './pages/Stage2Page';
+import GuidelinesPage from './pages/GuidelinesPage';
 import Stage3Page from './pages/Stage3Page';
 import Stage4Page from './pages/Stage4Page';
 import ExportsPage from './pages/ExportsPage';
@@ -38,6 +39,7 @@ function App() {
         <Route path="projects/:id/wizard" element={<ProjectWizard />} />
         <Route path="projects/:id/stage1" element={<Stage1Page />} />
         <Route path="projects/:id/stage2" element={<Stage2Page />} />
+        <Route path="projects/:id/guidelines" element={<GuidelinesPage />} />
         <Route path="projects/:id/stage3" element={<Stage3Page />} />
         <Route path="projects/:id/stage4" element={<Stage4Page />} />
         <Route path="projects/:id/exports" element={<ExportsPage />} />

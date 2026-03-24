@@ -3,7 +3,8 @@ import { query, queryOne, execute } from '../lib/db.js';
 
 const PROJECT_SELECT = `p.id, p.organization_id AS organizationId, p.created_by AS createdBy, p.title, p.description, p.status,
   p.current_stage AS currentStage, p.primary_language AS primaryLanguage, p.locale_region AS localeRegion,
-  p.ai_content_brief_status AS aiContentBriefStatus, p.created_at AS createdAt, p.updated_at AS updatedAt`;
+  p.ai_content_brief_status AS aiContentBriefStatus, p.upload_guidelines AS uploadGuidelines,
+  p.required_data AS requiredData, p.created_at AS createdAt, p.updated_at AS updatedAt`;
 
 export async function list(req, res) {
   try {
@@ -191,7 +192,7 @@ export async function update(req, res) {
       [id, req.user.id]
     );
     if (!existing) return res.status(404).json({ error: 'Project not found' });
-    const { title, description, status, currentStage, primaryLanguage, localeRegion } = req.body;
+    const { title, description, status, currentStage, primaryLanguage, localeRegion, uploadGuidelines, requiredData } = req.body;
     const sets = [];
     const vals = [];
     if (title) {
@@ -217,6 +218,14 @@ export async function update(req, res) {
     if (localeRegion !== undefined) {
       sets.push('locale_region = ?');
       vals.push(localeRegion);
+    }
+    if (uploadGuidelines !== undefined) {
+      sets.push('upload_guidelines = ?');
+      vals.push(uploadGuidelines || null);
+    }
+    if (requiredData !== undefined) {
+      sets.push('required_data = ?');
+      vals.push(requiredData || null);
     }
     if (sets.length) {
       vals.push(id);

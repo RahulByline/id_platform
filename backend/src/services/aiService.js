@@ -7,6 +7,7 @@
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { getRuntimeAiConfig, buildSystemPromptFromSettings } from './aiConfigService.js';
+import { recordGeminiUsage } from './aiUsageService.js';
 
 const AI_TIMEOUT = config.ai?.timeout || 60000;
 const MAX_RETRIES = config.ai?.maxRetries || 2;
@@ -68,7 +69,26 @@ export async function generateContent(prompt, context = {}, stage = 'unknown', o
     if (!runtimeConfig.apiKey) {
       throw new Error('Gemini API requires AI_API_KEY. Configure it in AI Management or environment.');
     }
-    return callGeminiApi(prompt, context, systemPrompt, temperature, maxTokens, stage, options, runtimeConfig);
+    const result = await callGeminiApi(
+      prompt,
+      context,
+      systemPrompt,
+      temperature,
+      maxTokens,
+      stage,
+      options,
+      runtimeConfig
+    );
+    if (result.usage) {
+      await recordGeminiUsage({
+        model: result.usage.model,
+        promptTokenCount: result.usage.promptTokenCount,
+        candidatesTokenCount: result.usage.candidatesTokenCount,
+        totalTokenCount: result.usage.totalTokenCount,
+        stageName: stage,
+      });
+    }
+    return { text: result.text, json: result.json, usage: result.usage };
   }
 
   // Ollama / custom endpoint
@@ -198,7 +218,25 @@ async function callGeminiApi(prompt, context, systemPrompt, temperature, maxToke
       }
 
       const parsed = tryParseJson(text);
-      return { text, json: parsed };
+      const um = data.usageMetadata || {};
+      const promptTokenCount = Number(um.promptTokenCount) || 0;
+      const candidatesTokenCount = Number(um.candidatesTokenCount) || 0;
+      const thoughtsTokenCount = Number(um.thoughtsTokenCount) || 0;
+      let totalTokenCount = Number(um.totalTokenCount) || 0;
+      if (!totalTokenCount && (promptTokenCount || candidatesTokenCount || thoughtsTokenCount)) {
+        totalTokenCount = promptTokenCount + candidatesTokenCount + thoughtsTokenCount;
+      }
+
+      const usage = {
+        model: modelName,
+        promptTokenCount,
+        candidatesTokenCount,
+        totalTokenCount,
+        thoughtsTokenCount,
+        cachedContentTokenCount: Number(um.cachedContentTokenCount) || 0,
+      };
+
+      return { text, json: parsed, usage };
     } catch (err) {
       lastError = err;
       if (attempt < MAX_RETRIES) {
@@ -238,15 +276,57 @@ function sleep(ms) {
 
 // --- Stage-specific prompt builders ---
 
-export function buildContentBriefPrompt(corpusText, fileNames = []) {
+export function buildContentBriefPrompt(corpusText, fileNames = [], guidance = {}, options = {}) {
+  const raw = String(corpusText || '');
+  // Keep much more context for multi-file analysis while protecting request size.
+  const MAX_CORPUS_CHARS = 180000;
+  let limitedCorpus = raw;
+  if (raw.length > MAX_CORPUS_CHARS) {
+    const head = raw.slice(0, Math.floor(MAX_CORPUS_CHARS * 0.7));
+    const tail = raw.slice(-Math.floor(MAX_CORPUS_CHARS * 0.3));
+    limitedCorpus = `${head}\n\n[... CONTENT TRUNCATED FOR TOKEN LIMIT ...]\n\n${tail}`;
+  }
+
+  const guidelines = String(guidance?.uploadGuidelines || '').trim();
+  const requiredData = String(guidance?.requiredData || '').trim();
+  const instructionCorpusRaw = String(options?.instructionCorpus || '').trim();
+  const instructionSourceFiles = Array.isArray(options?.instructionSourceFiles)
+    ? options.instructionSourceFiles
+    : [];
+
+  let instructionCorpus = instructionCorpusRaw;
+  if (instructionCorpus.length > 40000) {
+    instructionCorpus = instructionCorpus.slice(0, 40000);
+  }
+
   return `Analyze the following instructional content corpus and generate a structured Content Brief.
 
-Source files: ${fileNames.join(', ') || 'Unknown'}
+Content source files (facts must come only from these): ${fileNames.join(', ') || 'Unknown'}
+Instruction/guideline files (constraints only): ${instructionSourceFiles.join(', ') || 'None'}
+
+Uploader guidelines (must follow if provided):
+${guidelines || 'None provided'}
+
+Required data points to extract/check:
+${requiredData || 'None provided'}
 
 Content corpus:
 ---
-${corpusText?.slice(0, 50000) || 'No content'}
+${limitedCorpus || 'No content'}
 ---
+
+Instruction corpus (use only for rules/style/format; not for factual content):
+---
+${instructionCorpus || 'None provided'}
+---
+
+CRITICAL QUALITY RULES:
+- Use ONLY facts present in the CONTENT corpus. Do not invent details.
+- Use instruction corpus only for constraints/style/guidance, never as factual source.
+- Merge and reconcile information across content source files only.
+- If information is missing or conflicting, explicitly say so.
+- Prefer specific, evidence-based points over generic statements.
+- Respect the uploader guidelines and required data list above when producing the brief.
 
 Respond with a JSON object containing:
 - topicSummary: string (2-3 sentence summary)
@@ -331,7 +411,7 @@ Respond with a JSON object containing:
 Return ONLY valid JSON.`;
 }
 
-export function buildStoryboardPrompt(screen, outline, idd) {
+export function buildStoryboardPrompt(screen, outline, idd, guidelineContext = {}) {
   const topic = screen.topic;
   const module = screen.module;
   let keyLearningPoints = [];
@@ -344,6 +424,11 @@ export function buildStoryboardPrompt(screen, outline, idd) {
   } catch {
     keyLearningPoints = [];
   }
+
+  const accessibilityRules = String(guidelineContext?.accessibilityGuidelineText || '').trim();
+  const designRules = String(guidelineContext?.designGuidelineText || '').trim();
+  const accessibilityGuidelineName = String(guidelineContext?.accessibilityGuidelineName || '').trim();
+  const designGuidelineName = String(guidelineContext?.designGuidelineName || '').trim();
 
   return `You are an expert instructional designer. Generate accurate, content-specific storyboard content for this screen.
 Content MUST strictly align with the screen title, topic, and key learning points. Do not use generic or off-topic text.
@@ -359,7 +444,15 @@ SCREEN CONTENT (must be accurate to this):
 OUTLINE (for context): ${JSON.stringify(outline, null, 2)}
 IDD (for context): ${JSON.stringify(idd, null, 2)}
 
+ACCESSIBILITY GUIDELINES (${accessibilityGuidelineName || 'not provided'}):
+${accessibilityRules || 'No accessibility guideline file content provided.'}
+
+DESIGN GUIDELINES (${designGuidelineName || 'not provided'}):
+${designRules || 'No design guideline file content provided.'}
+
 Generate content that is ACCURATE to the screen title, topic, and key learning points. Do not use generic text.
+When guideline content is provided, follow those rules strictly for accessibility, language, and visual direction.
+Never contradict accessibility or design guideline requirements.
 
 Respond with JSON. Use PLAIN TEXT only - NO HTML tags (no <h2>, <ul>, <li>, <p>, etc). Use newlines for line breaks.
 {
