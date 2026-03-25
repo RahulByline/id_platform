@@ -262,12 +262,44 @@ function buildUserMessage(prompt, context) {
 }
 
 function tryParseJson(text) {
-  const cleaned = text.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
+  if (text == null) return null;
+  const cleaned = String(text).replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
+  if (!cleaned) return null;
+
+  const direct = cleaned.trim();
+  // Fast path: direct JSON parse.
+  if ((direct.startsWith('{') && direct.endsWith('}')) || (direct.startsWith('[') && direct.endsWith(']'))) {
+    try {
+      return JSON.parse(direct);
+    } catch {
+      // Fall through to extraction.
+    }
   }
+
+  // Fallback: extract the first top-level JSON object/array substring.
+  const firstBrace = direct.indexOf('{');
+  const lastBrace = direct.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+    const candidate = direct.slice(firstBrace, lastBrace + 1);
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // ignore
+    }
+  }
+
+  const firstBracket = direct.indexOf('[');
+  const lastBracket = direct.lastIndexOf(']');
+  if (firstBracket !== -1 && lastBracket !== -1 && lastBracket > firstBracket) {
+    const candidate = direct.slice(firstBracket, lastBracket + 1);
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
 }
 
 function sleep(ms) {
@@ -279,13 +311,45 @@ function sleep(ms) {
 export function buildContentBriefPrompt(corpusText, fileNames = [], guidance = {}, options = {}) {
   const raw = String(corpusText || '');
   // Keep much more context for multi-file analysis while protecting request size.
-  const MAX_CORPUS_CHARS = 180000;
-  let limitedCorpus = raw;
-  if (raw.length > MAX_CORPUS_CHARS) {
-    const head = raw.slice(0, Math.floor(MAX_CORPUS_CHARS * 0.7));
-    const tail = raw.slice(-Math.floor(MAX_CORPUS_CHARS * 0.3));
-    limitedCorpus = `${head}\n\n[... CONTENT TRUNCATED FOR TOKEN LIMIT ...]\n\n${tail}`;
-  }
+  // Important: when very large, truncate per-file blocks so Gemini still sees *every* uploaded source file.
+  const MAX_CORPUS_CHARS = 240000;
+  const limitBySourceBlocks = (text, maxChars) => {
+    if (text.length <= maxChars) return text;
+
+    // Match our corpus marker format: "===== SOURCE FILE: <name> ====="
+    const markerRe = /===== SOURCE FILE:\s*([^=]+?)\s*=====\s*/g;
+    const matches = [];
+    let m;
+    while ((m = markerRe.exec(text)) !== null) {
+      matches.push({ index: m.index, name: String(m[1] || '').trim() });
+    }
+
+    if (matches.length <= 1) {
+      // Fallback: preserve head/tail if markers are missing/unparseable.
+      const head = text.slice(0, Math.floor(maxChars * 0.7));
+      const tail = text.slice(-Math.floor(maxChars * 0.3));
+      return `${head}\n\n[... CONTENT TRUNCATED FOR TOKEN LIMIT ...]\n\n${tail}`;
+    }
+
+    // Slice the full blocks (from marker to next marker) then allocate budget per block.
+    const blocks = matches.map((mm, i) => {
+      const start = mm.index;
+      const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
+      return text.slice(start, end).trim();
+    });
+
+    const perBlockBudget = Math.max(5000, Math.floor(maxChars / blocks.length));
+    const limitedBlocks = blocks.map((b) => {
+      if (b.length <= perBlockBudget) return b;
+      const head = b.slice(0, Math.floor(perBlockBudget * 0.7));
+      const tail = b.slice(-Math.floor(perBlockBudget * 0.3));
+      return `${head}\n\n[... SOURCE FILE CONTENT TRUNCATED ...]\n\n${tail}`;
+    });
+
+    return limitedBlocks.join('\n\n');
+  };
+
+  const limitedCorpus = limitBySourceBlocks(raw, MAX_CORPUS_CHARS);
 
   const guidelines = String(guidance?.uploadGuidelines || '').trim();
   const requiredData = String(guidance?.requiredData || '').trim();
@@ -325,15 +389,16 @@ CRITICAL QUALITY RULES:
 - Use instruction corpus only for constraints/style/guidance, never as factual source.
 - Merge and reconcile information across content source files only.
 - If information is missing or conflicting, explicitly say so.
+- Coverage: Use EVERY content source file you were given (do not ignore any source file section). If a file section contains no extracted content, do not infer facts from it; explicitly note that extraction was unavailable.
 - Prefer specific, evidence-based points over generic statements.
 - Respect the uploader guidelines and required data list above when producing the brief.
 
 Respond with a JSON object containing:
-- topicSummary: string (2-3 sentence summary)
-- keyThemes: string[] (6-10 key themes)
+- topicSummary: string (5-7 sentence detailed summary). Must reflect the combined scope across ALL provided content source files.
+- keyThemes: string[] (6-12 key themes). Each theme must be specific and derived from the content excerpts.
 - complexityLevel: string (e.g. "Beginner", "Intermediate", "Advanced")
 - seatTimeEstimate: string (e.g. "~45 mins")
-- structuralAssessment: string (assessment of source structure)
+- structuralAssessment: string (1-2 paragraphs). Describe the source structure/flow and how the corpus is organized across files.
 - identifiedGaps: array of { type: "content"|"sme"|"legal", text: string }
 - smeDependencyFlags: string[] (items needing SME input)
 - toneStyle: string (tone of source material)
@@ -351,7 +416,15 @@ Key themes: ${JSON.stringify(contentBrief?.keyThemesJson || [])}
 Existing parameters (for context): ${JSON.stringify(existingParams)}
 
 Generate a concise, professional suggestion for the "${section}" field.
-Return plain text only, 1-3 paragraphs.`;
+
+FORMAT REQUIREMENTS (VERY IMPORTANT):
+- Return PLAIN TEXT only (no markdown, no lists, no tables).
+- Do NOT use "*" bullets or any single-star list formatting.
+- If you need emphasis, use ONLY "**bold**" markers (double-asterisk). Never use single "*".
+- Avoid any symbols like "•", "-" at the start of lines; use regular paragraphs and line breaks.
+- Return 1-3 short paragraphs.
+
+Return plain text only.`;
 }
 
 export function buildContentOutlinePrompt(contentBrief, projectParams, moduleCount = 4) {
@@ -369,44 +442,107 @@ Respond with a JSON object:
     {
       "moduleNo": 1,
       "title": "string",
-      "description": "string",
-      "learningObjectives": ["string"],
-      "seatTimeMinutes": number,
-      "assessmentType": "string",
+      "description": "string (3-5 sentences, specific to the module scope and derived from the content brief themes)",
+      "learningObjectives": ["string (4-6 items, each objective should be measurable and action-oriented; no markdown)"],
+      "seatTimeMinutes": number (integer, reasonable split across modules; sum can be approximate),
+      "assessmentType": "string (e.g., scenario-based check, short quiz, practical walkthrough; explain what is assessed in 1 sentence)",
       "topics": [
         {
           "topicNo": 1,
-          "title": "string",
-          "keyLearningPoints": ["string"],
-          "suggestedActivity": "string",
-          "sourceReference": "string",
-          "gapFlag": "string or null"
+          "title": "string (topic title should be specific and not generic)",
+          "keyLearningPoints": ["string (6-10 items; each item should be a detailed learning point, not just a phrase; no markdown)"],
+          "suggestedActivity": "string (1-2 sentences describing a learner activity that reinforces the topic; include a small time estimate like '10-15 mins')",
+          "sourceReference": "string (derive from the content brief themes; if structuralAssessment mentions a missing area, reference that theme rather than inventing file names)",
+          "gapFlag": "string or null (when identified_gaps_json indicates missing content for this area, set gapFlag to a short label; otherwise null)"
         }
       ]
     }
   ]
 }
 
+DEEP DETAIL REQUIREMENTS:
+1. Use contentBrief.keyThemesJson and structuralAssessment as your primary guide for depth. Do not invent facts that are not implied by the brief content.
+2. If contentBrief.identifiedGapsJson is present, incorporate those gaps into the most relevant topics by adding learning points that cover 'what learners should learn to compensate for missing details' and/or explicitly flag gapFlag.
+3. Make module descriptions and topic keyLearningPoints substantially longer than a basic outline; treat this as a blueprint for writing content later.
+4. Never use markdown, bullet markers (*, -, •) inside strings.
+
 Return ONLY valid JSON.`;
 }
 
 export function buildIDDPrompt(contentBrief, projectParams, outline) {
-  return `Create an Instructional Design Document (IDD) based on:
+  return `Create a highly detailed Instructional Design Document (IDD) based on:
 
 Content Brief: ${JSON.stringify(contentBrief, null, 2)}
 Project Parameters: ${JSON.stringify(projectParams, null, 2)}
 Content Outline: ${JSON.stringify(outline, null, 2)}
 
-Respond with a JSON object containing:
-- projectOverview: string (use bullet points with • or - for key items: target audience, seat time, objectives)
-- learningArchitecture: array of { module: string, duration: string, description: string } for each module
-- instructionalStrategy: array of { module: string, strategy: string } for each module's instructional approach
-- learnerJourneyMap: object/array
-- assessmentBlueprint: array of { objective, questionType, bloomLevel, question, passMark }
-- contentGapReport: array
-- smeClientRegister: array
-- accessibilityLocalization: string
-- technicalDeliveryNotes: string
+DEPTH + ACCURACY REQUIREMENTS:
+1) Use the Content Outline as the source-of-truth structure (module count, topic titles, and their scope). Do not change its structure.
+2) Use Project Parameters to tailor audience, tone, delivery modality, language/locale, and constraints.
+3) Use Content Brief to ground scope, complexity, themes, and known gaps. Do not invent factual details not supported by these inputs.
+4) Be detailed. This IDD should be ready to hand off to an instructional designer/developer without rework.
+5) Output MUST be valid JSON only (no markdown fences, no extra text).
+
+Respond with a JSON object containing EXACTLY these keys:
+{
+  "projectOverview": "string (10-18 lines; use plain text with newlines; include audience, business context, learning goal, constraints, delivery assumptions, seat time summary)",
+  "learningArchitecture": [
+    {
+      "module": "string (Module X: Title)",
+      "duration": "string (e.g. '25 mins')",
+      "description": "string (5-8 sentences; include what is taught + how it is taught + where activities/assignments/quizzes appear + wrap-up/revision approach)"
+    }
+  ],
+  "instructionalStrategy": [
+    {
+      "module": "string (Module X: Title)",
+      "strategy": "string (8-14 sentences; include pedagogy, practice strategy, feedback, scenario use, assessment approach, accessibility considerations, and how wrap-up/revision is handled)"
+    }
+  ],
+  "learnerJourneyMap": {
+    "overview": "string (6-10 sentences describing the learner journey end-to-end)",
+    "stages": [
+      {
+        "stage": "string (e.g. 'Onboarding', 'Practice', 'Application', 'Wrap-up')",
+        "learnerActions": ["string (3-6 items)"],
+        "systemResponses": ["string (3-6 items)"],
+        "evidenceOfLearning": ["string (2-5 items)"]
+      }
+    ]
+  },
+  "assessmentBlueprint": [
+    {
+      "module": "string (Module X: Title)",
+      "topic": "string (topic title from outline or 'Module wrap-up')",
+      "objective": "string (measurable objective aligned to outline)",
+      "questionType": "string (MCQ|MSQ|True/False|Scenario|Matching|Short Answer|Checklist)",
+      "bloomLevel": "string (Remember|Understand|Apply|Analyze|Evaluate|Create)",
+      "question": "string (the actual question text)",
+      "options": ["string (2-6 items)"],
+      "answerKey": "string (correct answer(s))",
+      "rationale": "string (1-3 sentences)",
+      "passMark": "string (e.g. '80% overall' or 'must get Q1-3 correct')"
+    }
+  ],
+  "contentGapReport": [
+    {
+      "area": "string (module/topic/theme)",
+      "gap": "string (what is missing/unclear)",
+      "impact": "string (risk if not addressed)",
+      "mitigation": "string (SME input needed or proposed workaround)"
+    }
+  ],
+  "smeClientRegister": [
+    {
+      "item": "string (what must be confirmed)",
+      "owner": "string (SME|Client|Legal|Ops)",
+      "questions": ["string (2-6 items)"],
+      "status": "string (Open|In progress|Resolved)"
+    }
+  ],
+  "accessibilityLocalization": "string (2-4 paragraphs; include accessibility rules, reading level, alt-text expectations, localization/terminology guidance for the chosen language/locale)",
+  "technicalDeliveryNotes": "string (2-4 paragraphs; include LMS assumptions, media formats, interactions, tracking, quiz settings, downloadable resources, and any constraints)"
+}
 
 Return ONLY valid JSON.`;
 }
@@ -414,6 +550,18 @@ Return ONLY valid JSON.`;
 export function buildStoryboardPrompt(screen, outline, idd, guidelineContext = {}) {
   const topic = screen.topic;
   const module = screen.module;
+  const screenTypeRaw = String(screen?.screenType || '');
+  const screenType = screenTypeRaw.toLowerCase();
+
+  const moduleFromOutline = (() => {
+    if (!Array.isArray(outline) || !module) return null;
+    return (
+      outline.find((m) => m?.id != null && m.id === module.id) ||
+      outline.find((m) => m?.moduleNo != null && m.moduleNo === module.moduleNo) ||
+      null
+    );
+  })();
+
   let keyLearningPoints = [];
   try {
     keyLearningPoints = topic?.keyLearningPointsJson
@@ -423,6 +571,62 @@ export function buildStoryboardPrompt(screen, outline, idd, guidelineContext = {
       : [];
   } catch {
     keyLearningPoints = [];
+  }
+
+  const topicSuggestedActivity = topic?.suggestedActivity ? String(topic.suggestedActivity) : '';
+  const moduleAssessmentApproach = module?.assessmentType ? String(module.assessmentType) : '';
+
+  let summaryWrapUpKeyLearningPoints = [];
+  let summarySuggestedActivityPlans = [];
+
+  const isModuleWrapType =
+    screenType.includes('summary') ||
+    screenType.includes('wrap-up') ||
+    screenType.includes('wrap up') ||
+    screenType.includes('wrapup') ||
+    screenType.includes('revision') ||
+    screenType.includes('activity') ||
+    screenType.includes('assignment') ||
+    screenType.includes('quiz');
+
+  if (isModuleWrapType) {
+    const topics = moduleFromOutline?.topics || [];
+    const wrapUpCandidate =
+      topics.find((t) => String(t?.title || '').toLowerCase().includes('wrap-up')) ||
+      topics.find((t) => String(t?.title || '').toLowerCase().includes('revision')) ||
+      topics[topics.length - 1] ||
+      null;
+
+    if (wrapUpCandidate?.keyLearningPointsJson) {
+      try {
+        summaryWrapUpKeyLearningPoints =
+          typeof wrapUpCandidate.keyLearningPointsJson === 'string'
+            ? JSON.parse(wrapUpCandidate.keyLearningPointsJson)
+            : wrapUpCandidate.keyLearningPointsJson || [];
+      } catch {
+        summaryWrapUpKeyLearningPoints = [];
+      }
+    }
+
+    if (!summaryWrapUpKeyLearningPoints.length) {
+      // Fallback: aggregate from all topics (limit size)
+      const allPoints = topics.flatMap((t) => {
+        try {
+          const raw = t?.keyLearningPointsJson;
+          if (!raw) return [];
+          return typeof raw === 'string' ? JSON.parse(raw) : raw;
+        } catch {
+          return [];
+        }
+      });
+      summaryWrapUpKeyLearningPoints = allPoints.slice(0, 14);
+    }
+
+    summarySuggestedActivityPlans = topics
+      .map((t) => t?.suggestedActivity)
+      .filter(Boolean)
+      .slice(0, 10)
+      .map((s) => String(s));
   }
 
   const accessibilityRules = String(guidelineContext?.accessibilityGuidelineText || '').trim();
@@ -437,8 +641,12 @@ SCREEN CONTENT (must be accurate to this):
 - Screen: ${screen.screenNo} - ${screen.screenTitle}
 - Type: ${screen.screenType}
 - Module: ${module?.title || 'N/A'}
-- Topic: ${topic?.title || 'N/A'}
-- Key learning points for this topic: ${JSON.stringify(keyLearningPoints)}
+- Module assessment approach: ${moduleAssessmentApproach || 'not provided'}
+- Topic: ${topic?.title || (screenType.includes('summary') ? 'Module wrap-up (no single topic)' : 'N/A')}
+- Key learning points for this screen:
+${isModuleWrapType ? JSON.stringify(summaryWrapUpKeyLearningPoints) : JSON.stringify(keyLearningPoints)}
+- Suggested activity plan for this screen:
+${isModuleWrapType ? (summarySuggestedActivityPlans.length ? summarySuggestedActivityPlans.join('\n\n') : 'not provided') : (topicSuggestedActivity || 'not provided')}
 - Estimated duration: ${screen.estimatedTimeSeconds || 60} seconds
 
 OUTLINE (for context): ${JSON.stringify(outline, null, 2)}
@@ -454,11 +662,22 @@ Generate content that is ACCURATE to the screen title, topic, and key learning p
 When guideline content is provided, follow those rules strictly for accessibility, language, and visual direction.
 Never contradict accessibility or design guideline requirements.
 
+OUTPUT REQUIREMENTS (VERY IMPORTANT):
+- If this is a module-level Activity/Assignment/Quiz/Wrap-up/Summary screen, generate content that includes:
+  1) activities,
+  2) assignment guidance,
+  3) quiz/check questions,
+  4) revision/wrap-up instructions,
+  aligned to the module topics and key learning points.
+- If this is a Topic/Content screen, incorporate the topic suggested activity plan:
+  - learners should see activity instructions in OST,
+  - developerNotes MUST explain how to implement assignment + quiz/check referenced by the suggested activity plan.
+
 Respond with JSON. Use PLAIN TEXT only - NO HTML tags (no <h2>, <ul>, <li>, <p>, etc). Use newlines for line breaks.
 {
   "ostText": "Concise on-screen text that learners will see (headlines, bullet points as plain text with newlines - aligned with the topic content)",
   "voScript": "Voice-over narration script that explains the content (matches OST, professional tone, ~${Math.round((screen.estimatedTimeSeconds || 60) / 2)} words)",
-  "developerNotes": "Technical implementation notes for the course developer (interactions, triggers, branching, media requirements)",
+  "developerNotes": "Technical implementation notes for the course developer (interactions, triggers, branching, media requirements). MUST include activity + assignment + quiz/check implementation details that match the suggested activity plan and explicitly reference which key learning points are assessed.",
   "visualDesignNotes": "Visual design guidance (layout, imagery, animations, UI elements - specific to this screen's content)",
   "imageGenerationPrompt": "Detailed prompt for AI image generation - describe the exact image needed for this screen (style: professional e-learning, subject matter, composition, colors, mood). Use when an image would enhance the screen. If no image needed, use empty string.",
   "imageAltText": "Concise alt text for the image (accessibility - describes the image in 1 short sentence, max 125 chars)",
@@ -470,14 +689,67 @@ Respond with JSON. Use PLAIN TEXT only - NO HTML tags (no <h2>, <ul>, <li>, <p>,
 Return ONLY valid JSON. All text fields must be plain text with no HTML markup.`;
 }
 
+export function buildBrandingFromDesignGuidelinesPrompt(guidelineCtx = {}) {
+  const names = Array.isArray(guidelineCtx?.designGuidelineNames) ? guidelineCtx.designGuidelineNames : [];
+  const textRaw = String(guidelineCtx?.designGuidelineText || '').trim();
+  const text = textRaw.length > 60000 ? `${textRaw.slice(0, 60000)}\n\n[...TRUNCATED...]` : textRaw;
+
+  return `You are a brand/design system extractor. Your job is to read the DESIGN GUIDELINES and extract the brand configuration fields EXACTLY as specified.
+
+Design guideline files: ${names.join(', ') || 'Unknown'}
+
+DESIGN GUIDELINES (source of truth):
+---
+${text || 'No guideline text provided'}
+---
+
+EXTRACTION RULES (CRITICAL):
+- Only extract values that are explicitly stated in the guidelines.
+- For colors: return hex strings in the form "#RRGGBB" (uppercase or lowercase is fine). If not specified, return null.
+- For fonts: return the font name exactly as written (e.g. "Montserrat"). If not specified, return null.
+- For logoPlacement: return one of: "top-left" | "top-center" | "top-right". If not specified, return null.
+- backgroundPreference: if specified, return a short string (e.g. "light", "dark", "minimal", "image-forward"); else null.
+- If guidelines define additional style direction (imagery style, character style, design philosophy), summarize them briefly in those fields; otherwise null.
+- Output MUST be valid JSON ONLY. No markdown fences, no extra text.
+
+Return JSON with EXACTLY these keys:
+{
+  "primaryColor": "#RRGGBB" | null,
+  "secondaryColor": "#RRGGBB" | null,
+  "accentColor": "#RRGGBB" | null,
+  "textColor": "#RRGGBB" | null,
+  "headerColor": "#RRGGBB" | null,
+  "primaryFont": "string" | null,
+  "secondaryFont": "string" | null,
+  "logoPlacement": "top-left" | "top-center" | "top-right" | null,
+  "backgroundPreference": "string" | null,
+  "designPhilosophy": "string" | null,
+  "imageryStyle": "string" | null,
+  "characterStyle": "string" | null
+}`;
+}
+
 export function buildVisualMockupPrompt(branding, screenType, storyboardScreen) {
   const st = (screenType || '').toLowerCase();
   const isIntro = st.includes('intro') || st.includes('title');
+  const designGuidelineNames = Array.isArray(arguments?.[3]?.designGuidelineNames)
+    ? arguments[3].designGuidelineNames
+    : [];
+  const designGuidelineText = String(arguments?.[3]?.designGuidelineText || '').trim();
+  const designGuidelineExcerpt =
+    designGuidelineText.length > 30000 ? `${designGuidelineText.slice(0, 30000)}\n\n[...TRUNCATED...]` : designGuidelineText;
+
   return `Generate a design spec for a visual mockup that matches professional e-learning PPT slide format.
 
 Branding: ${JSON.stringify(branding)}
 Screen type: ${screenType}
 Storyboard screen: ${JSON.stringify(storyboardScreen)}
+
+Design guideline reference files (follow strictly if provided): ${designGuidelineNames.join(', ') || 'None'}
+Design guideline template/rules excerpt (use as the PRIMARY template reference for slide design, shapes, spacing, header/footer, and overall style; do not invent a different template):
+---
+${designGuidelineExcerpt || 'None provided'}
+---
 
 LAYOUT TYPES - choose ONE based on content:
 1. "title" - Introduction/Title slides: Large curved yellow shape on left with title, featured image rectangle on right, "Select START to begin", START button.
@@ -489,6 +761,11 @@ LAYOUT TYPES - choose ONE based on content:
 STRUCTURAL REQUIREMENTS:
 - Header: accent/yellow bar with MODULE or course title (bold black). Right = secondary/blue bar with icons: speaker, CC, home.
 - Footer: Thin blue line. BACK (left), NEXT (right) - blue pill buttons.
+
+IMPORTANT TEMPLATE RULE:
+- If the design guideline excerpt specifies exact header/footer shapes, color schema, font sizing, spacing, logo placement, or slide template, those rules OVERRIDE the default layout descriptions above.
+- Your output spec.layout, spec.imageFrame, and spec.bulletStyle MUST match the slide/template style described in the DESIGN GUIDELINES for this screen type.
+- If the DESIGN GUIDELINES contain explicit instructions for the right-side image shape (circular vs rectangular) or the bullet style (checkmark vs diamond), follow them exactly. Do not choose random defaults.
 
 Return JSON:
 {

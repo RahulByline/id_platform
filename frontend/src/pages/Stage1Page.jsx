@@ -2,6 +2,28 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api/client';
 
+function toRichBold(text) {
+  let s = String(text || '');
+  // Convert inline single-star emphasis: *text*  -> **text**
+  // Avoid touching **bold** by ensuring the wrapping * isn't adjacent to another '*'.
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?=[^*]|$)/g, (_m, p1, p2) => `${p1}**${p2}**`);
+  return s;
+}
+
+function stripMarkdownForDisplay(text) {
+  // Show clean text in textarea (no '*' markers), while bold can still be expressed
+  // via **...** in the saved value used later by Stage 2/IDD rendering.
+  let s = String(text || '');
+  s = s.replace(/```[\s\S]*?```/g, '');
+  // Replace bullet lines like "* item" -> "• item" (no stars).
+  s = s.replace(/^\s*\*\s+/gm, '• ');
+  // Remove **bold** markers.
+  s = s.replace(/\*\*(.+?)\*\*/g, '$1');
+  // Remove any remaining isolated '*' characters.
+  s = s.replace(/\*/g, '');
+  return s.trim();
+}
+
 const SECTIONS = [
   { key: 'targetAudience', label: 'Target Audience', num: '01' },
   { key: 'trainingFunction', label: 'Training Function', num: '02' },
@@ -66,6 +88,7 @@ export default function Stage1Page() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useState({});
+  const [displayParams, setDisplayParams] = useState({});
   const [loading, setLoading] = useState(true);
   const [suggesting, setSuggesting] = useState(null);
   const [hasParams, setHasParams] = useState(false);
@@ -74,11 +97,14 @@ export default function Stage1Page() {
     api
       .get(`/projects/${id}/parameters`)
       .then(({ data }) => {
-        setParams(apiToFrontend(data) || {});
+        const initial = apiToFrontend(data) || {};
+        setParams(initial);
+        setDisplayParams(initial);
         setHasParams(!!data?.id);
       })
       .catch(() => {
         setParams({});
+        setDisplayParams({});
         setHasParams(false);
       })
       .finally(() => setLoading(false));
@@ -90,8 +116,13 @@ export default function Stage1Page() {
     try {
       const apiKey = sectionToApi(section);
       const { data } = await api.post(`/projects/${id}/parameters/ai-suggest/${apiKey}`);
-      const newParams = { ...params, [section]: data.suggestion };
+      const rich = toRichBold(data?.suggestion || '');
+      const plainForTextarea = stripMarkdownForDisplay(rich);
+
+      const newParams = { ...params, [section]: rich };
+      const newDisplayParams = { ...displayParams, [section]: plainForTextarea };
       setParams(newParams);
+      setDisplayParams(newDisplayParams);
       setHasParams(true);
       await persistParams(newParams);
     } catch {
@@ -162,8 +193,12 @@ export default function Stage1Page() {
             <div className="p-7">
               <div className="flex gap-2 items-start">
                 <textarea
-                  value={params[s.key] || ''}
-                  onChange={(e) => setParams((p) => ({ ...p, [s.key]: e.target.value }))}
+                  value={displayParams[s.key] || ''}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setParams((p) => ({ ...p, [s.key]: nextVal }));
+                    setDisplayParams((p) => ({ ...p, [s.key]: nextVal }));
+                  }}
                   className="flex-1 min-h-[120px] px-4 py-3 border border-cream rounded-lg bg-paper focus:border-sage focus:bg-white outline-none resize-y"
                   placeholder={`Enter ${s.label.toLowerCase()}...`}
                   rows={4}

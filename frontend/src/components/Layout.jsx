@@ -89,6 +89,18 @@ export default function Layout() {
               <span className="text-lg font-mono">◇</span>
               <span className="font-medium">AI Management</span>
             </NavLink>
+
+            <NavLink
+              to="/saved-slides"
+              className={({ isActive }) =>
+                `flex items-center gap-3 px-6 py-3 transition border-l-[3px] ${
+                  isActive ? 'bg-sage/15 border-sage2 text-sage2' : 'border-transparent hover:bg-white/5'
+                }`
+              }
+            >
+              <span className="text-lg font-mono">▦</span>
+              <span className="font-medium">Saved Slides</span>
+            </NavLink>
           </>
         )}
         {hasValidProjectId && (

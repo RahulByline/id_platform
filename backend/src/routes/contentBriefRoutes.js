@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { body, validationResult } from 'express-validator';
 import { query, queryOne, execute } from '../lib/db.js';
 import * as aiService from '../services/aiService.js';
+import { parseFile } from '../services/fileParserService.js';
 import { logger } from '../utils/logger.js';
 
 const router = Router({ mergeParams: true });
@@ -85,7 +86,8 @@ router.post('/analyze-content', async (req, res) => {
       [projectId]
     );
     const uploadedFiles = await query(
-      `SELECT id, original_name AS originalName, upload_status AS uploadStatus, created_at AS createdAt
+      `SELECT id, original_name AS originalName, file_type AS fileType, storage_path AS storagePath,
+              upload_status AS uploadStatus, created_at AS createdAt
        FROM UploadedFile
        WHERE project_id = ?
        ORDER BY created_at ASC`,
@@ -103,8 +105,74 @@ router.post('/analyze-content', async (req, res) => {
       [projectId]
     );
 
-    const byFileId = new Map();
+    // If PPTX parsing previously stored "limited support" placeholder text,
+    // re-parse those PPT/PPTX files so the AI brief is generated from real content.
+    const shouldReparsePptxText = (t) => {
+      const s = String(t || '').toLowerCase();
+      return (
+        s.includes('pptx extraction limited') ||
+        s.includes('ppt/pptx parsing has limited support') ||
+        s.includes('limited support') ||
+        s.includes('consider manual input')
+      );
+    };
+
+    const byFileIdExisting = new Map();
     for (const c of contents) {
+      if (!byFileIdExisting.has(c.fileId)) byFileIdExisting.set(c.fileId, []);
+      byFileIdExisting.get(c.fileId).push(c);
+    }
+
+    const pptxFilesToReparse = uploadedFiles.filter((f) => {
+      const fileType = String(f.fileType || '').toLowerCase();
+      const isPpt = fileType.includes('ppt');
+      const existingChunks = byFileIdExisting.get(f.id) || [];
+      return isPpt && existingChunks.some((ch) => shouldReparsePptxText(ch.extractedText));
+    });
+
+    if (pptxFilesToReparse.length) {
+      for (const f of pptxFilesToReparse) {
+        try {
+          const chunks = await parseFile(f.storagePath, f.fileType);
+          await execute(`DELETE FROM ExtractedContent WHERE file_id = ?`, [f.id]);
+          for (let i = 0; i < (chunks || []).length; i++) {
+            await execute(
+              `INSERT INTO ExtractedContent (file_id, source_label, source_type, section_reference, extracted_text, sequence_no)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+              [
+                f.id,
+                chunks[i].sourceLabel,
+                chunks[i].sourceType,
+                chunks[i].sectionReference,
+                chunks[i].text,
+                i,
+              ]
+            );
+          }
+          await execute(`UPDATE UploadedFile SET upload_status = 'parsed' WHERE id = ?`, [f.id]);
+        } catch (reparseErr) {
+          logger.warn('Re-parse PPTX failed:', f.originalName, reparseErr.message);
+        }
+      }
+    }
+
+    // Reload contents after optional re-parse.
+    const contentsReloaded = pptxFilesToReparse.length
+      ? await query(
+          `SELECT ec.id, ec.file_id AS fileId, ec.source_label AS sourceLabel, ec.source_type AS sourceType,
+                  ec.section_reference AS sectionReference, ec.extracted_text AS extractedText, ec.sequence_no AS sequenceNo,
+                  ec.created_at AS createdAt, ec.updated_at AS updatedAt,
+                  uf.original_name AS file_originalName
+           FROM ExtractedContent ec
+           INNER JOIN UploadedFile uf ON uf.id = ec.file_id
+           WHERE uf.project_id = ?
+           ORDER BY ec.file_id ASC, ec.sequence_no ASC`,
+          [projectId]
+        )
+      : contents;
+
+    const byFileId = new Map();
+    for (const c of contentsReloaded) {
       if (!byFileId.has(c.fileId)) byFileId.set(c.fileId, []);
       byFileId.get(c.fileId).push(c);
     }
@@ -115,17 +183,30 @@ router.post('/analyze-content', async (req, res) => {
     const instructionSourceFiles = [];
     for (const file of uploadedFiles) {
       const chunks = byFileId.get(file.id) || [];
-      if (!chunks.length) continue;
       const role = classifyFileRole(file.originalName);
       const targetParts = role === 'instruction' ? instructionCorpusParts : contentCorpusParts;
       targetParts.push(`\n===== SOURCE FILE: ${file.originalName} =====`);
+
       if (role === 'instruction') instructionSourceFiles.push(file.originalName);
       else contentSourceFiles.push(file.originalName);
+
+      if (!chunks.length) {
+        // Still include the file so Gemini sees that it exists, even if parsing produced no usable text.
+        targetParts.push(`-- NOTE: No extracted content was available after parsing this file. --`);
+        continue;
+      }
+
+      let anyTextForThisFile = false;
       for (const ch of chunks) {
         const section = ch.sectionReference ? ` [${ch.sectionReference}]` : '';
         const text = String(ch.extractedText || '').trim();
         if (!text) continue;
+        anyTextForThisFile = true;
         targetParts.push(`-- ${ch.sourceType?.toUpperCase() || 'FILE'}${section}\n${text}`);
+      }
+
+      if (!anyTextForThisFile) {
+        targetParts.push(`-- NOTE: Extracted content records existed, but no usable text was found. --`);
       }
     }
     const corpusText = contentCorpusParts.join('\n\n').trim();
@@ -149,7 +230,7 @@ router.post('/analyze-content', async (req, res) => {
     let json;
     let rawText;
     try {
-      const result = await aiService.generateContent(prompt, {}, 'content_brief', { temperature: 0.5 });
+      const result = await aiService.generateContent(prompt, {}, 'content_brief', { temperature: 0.2, maxTokens: 8192 });
       json = result.json;
       rawText = result.text;
     } catch (aiErr) {

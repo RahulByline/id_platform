@@ -66,7 +66,8 @@ router.post('/generate-outline', async (req, res) => {
       return res.status(400).json({ error: 'Content brief and parameters required first' });
     }
     const briefRow = await queryOne(
-      `SELECT topic_summary AS topicSummary, key_themes_json AS keyThemesJson, complexity_level AS complexityLevel
+      `SELECT topic_summary AS topicSummary, key_themes_json AS keyThemesJson, complexity_level AS complexityLevel,
+              structural_assessment AS structuralAssessment, identified_gaps_json AS identifiedGapsJson, tone_style AS toneStyle
        FROM ContentBrief WHERE project_id = ? ORDER BY version_no DESC LIMIT 1`,
       [projectId]
     );
@@ -80,6 +81,9 @@ router.post('/generate-outline', async (req, res) => {
       topicSummary: briefRow.topicSummary,
       keyThemesJson: briefRow.keyThemesJson,
       complexityLevel: briefRow.complexityLevel,
+      structuralAssessment: briefRow.structuralAssessment,
+      identifiedGapsJson: briefRow.identifiedGapsJson,
+      toneStyle: briefRow.toneStyle,
     };
     const projectParams = {
       targetAudience: paramsRow.targetAudience,
@@ -89,8 +93,10 @@ router.post('/generate-outline', async (req, res) => {
     const moduleCount = Math.min(8, Math.max(2, parseInt(req.body?.moduleCount, 10) || 4));
     const prompt = aiService.buildContentOutlinePrompt(contentBrief, projectParams, moduleCount);
     let json;
+    let aiText;
     try {
-      const result = await aiService.generateContent(prompt, {}, 'outline', { temperature: 0.6 });
+      const result = await aiService.generateContent(prompt, {}, 'outline', { temperature: 0.4, maxTokens: 8192 });
+      aiText = result.text;
       json = result.json;
     } catch (aiErr) {
       logger.error('Outline generation AI error:', aiErr.message);
@@ -101,7 +107,43 @@ router.post('/generate-outline', async (req, res) => {
       });
     }
 
-    const modulesData = Array.isArray(json?.modules) ? json.modules : [];
+    if (!json || !Array.isArray(json.modules) || json.modules.length === 0) {
+      const tryParseFromText = (text) => {
+        if (!text || typeof text !== 'string') return null;
+        const cleaned = text
+          .replace(/```json\s*/g, '')
+          .replace(/```/g, '')
+          .trim();
+        try {
+          return JSON.parse(cleaned);
+        } catch {
+          const start = cleaned.indexOf('{');
+          const end = cleaned.lastIndexOf('}');
+          if (start >= 0 && end > start) {
+            const candidate = cleaned.slice(start, end + 1);
+            try {
+              return JSON.parse(candidate);
+            } catch {
+              return null;
+            }
+          }
+          return null;
+        }
+      };
+
+      const extracted = tryParseFromText(aiText);
+      if (extracted?.modules && Array.isArray(extracted.modules) && extracted.modules.length > 0) {
+        json = extracted;
+      } else {
+        const preview = String(aiText ?? '').slice(0, 1000);
+        logger.error('Outline invalid JSON and fallback parse failed. Preview:', preview);
+        return res.status(500).json({
+          error: `AI returned invalid outline JSON. Regenerate and try again. Preview: ${preview}`,
+        });
+      }
+    }
+
+    const modulesData = json.modules;
     await execute(`DELETE FROM Module WHERE project_id = ?`, [projectId]);
 
     for (const m of modulesData) {

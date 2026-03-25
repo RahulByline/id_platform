@@ -539,6 +539,73 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
       // Add one auto-generated "Fun Fact" screen per module so storyboard
       // and downstream mockups include an engaging break/interlude slide.
       screens.push(buildFunFactScreen(mod, mod.topics || []));
+
+      // Add module-level Activity / Assignment / Quiz / Wrap-up screens so mockups include them explicitly.
+      screens.push({
+        projectId,
+        moduleId: mod.id,
+        topicId: null,
+        screenNo: `${mod.moduleNo}.90`,
+        screenTitle: `${mod.title} - Activities`,
+        screenType: 'Activity',
+        bloomLevel: null,
+        estimatedTimeSeconds: 120,
+        ostText: 'Module Activity:\nComplete the guided practice for this module topics.',
+        voScript: null,
+        developerNotes: null,
+        visualDesignNotes: null,
+        reviewStatus: 'draft',
+        gapFlag: false,
+      });
+      screens.push({
+        projectId,
+        moduleId: mod.id,
+        topicId: null,
+        screenNo: `${mod.moduleNo}.91`,
+        screenTitle: `${mod.title} - Assignment`,
+        screenType: 'Assignment',
+        bloomLevel: null,
+        estimatedTimeSeconds: 120,
+        ostText: 'Module Assignment:\nComplete the assignment to apply concepts from this module.',
+        voScript: null,
+        developerNotes: null,
+        visualDesignNotes: null,
+        reviewStatus: 'draft',
+        gapFlag: false,
+      });
+      screens.push({
+        projectId,
+        moduleId: mod.id,
+        topicId: null,
+        screenNo: `${mod.moduleNo}.92`,
+        screenTitle: `${mod.title} - Quiz`,
+        screenType: 'Quiz',
+        bloomLevel: null,
+        estimatedTimeSeconds: 120,
+        ostText: 'Module Quiz:\nAnswer the knowledge check questions for this module.',
+        voScript: null,
+        developerNotes: null,
+        visualDesignNotes: null,
+        reviewStatus: 'draft',
+        gapFlag: false,
+      });
+      screens.push({
+        projectId,
+        moduleId: mod.id,
+        topicId: null,
+        screenNo: `${mod.moduleNo}.93`,
+        screenTitle: `${mod.title} - Wrap-up & Revision`,
+        screenType: 'Wrap-up',
+        bloomLevel: null,
+        estimatedTimeSeconds: 120,
+        ostText: 'Module Wrap-up & Revision:\nReview key points, common mistakes, and prepare to proceed.',
+        voScript: null,
+        developerNotes: null,
+        visualDesignNotes: null,
+        reviewStatus: 'draft',
+        gapFlag: false,
+      });
+
       screens.push({
         projectId,
         moduleId: mod.id,
@@ -629,25 +696,30 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
           logger.warn(`AI content failed for screen ${screen.screenNo} (attempt ${attempt}/${retries}):`, aiErr.message);
           if (attempt === retries) {
             const payload = normalizeStoryboardPayload(screen, null);
-            await execute(
-              `UPDATE StoryboardScreen SET
-                ost_text = ?, vo_script = ?, developer_notes = ?, visual_design_notes = ?,
-                image_generation_prompt = ?, image_alt_text = ?, media_placeholders_json = ?,
-                graphs_or_tables_prompt = ?, estimated_time_seconds = ?
-               WHERE id = ?`,
-              [
-                payload.ostText,
-                payload.voScript,
-                payload.developerNotes,
-                payload.visualDesignNotes,
-                payload.imageGenerationPrompt,
-                payload.imageAltText,
-                payload.mediaPlaceholdersJson,
-                payload.graphsOrTablesPrompt,
-                payload.estimatedTimeSeconds,
-                screen.id,
-              ]
-            );
+            try {
+              await execute(
+                `UPDATE StoryboardScreen SET
+                  ost_text = ?, vo_script = ?, developer_notes = ?, visual_design_notes = ?,
+                  image_generation_prompt = ?, image_alt_text = ?, media_placeholders_json = ?,
+                  graphs_or_tables_prompt = ?, estimated_time_seconds = ?
+                 WHERE id = ?`,
+                [
+                  payload.ostText,
+                  payload.voScript,
+                  payload.developerNotes,
+                  payload.visualDesignNotes,
+                  payload.imageGenerationPrompt,
+                  payload.imageAltText,
+                  payload.mediaPlaceholdersJson,
+                  payload.graphsOrTablesPrompt,
+                  payload.estimatedTimeSeconds,
+                  screen.id,
+                ]
+              );
+            } catch (dbErr) {
+              logger.error(`DB fallback update failed for screen ${screen.screenNo}:`, dbErr.message);
+              throw dbErr;
+            }
             return false;
           }
           await new Promise((r) => setTimeout(r, 2000));
@@ -667,8 +739,12 @@ router.post('/generate-storyboard-with-content', async (req, res) => {
     const result = await listScreensWithRelations(projectId);
     return res.json({ screens: result });
   } catch (err) {
-    logger.error('Storyboard with content generation error:', err.message);
-    return res.status(500).json({ error: err.message });
+    logger.error('Storyboard with content generation error:', err);
+    return res.status(500).json({
+      error: err.message || 'Internal server error',
+      code: err.code,
+      stack: process.env.NODE_ENV === 'development' ? err.stack : undefined,
+    });
   }
 });
 

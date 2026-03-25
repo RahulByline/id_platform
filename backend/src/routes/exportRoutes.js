@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import { config } from '../config/index.js';
 import { query, queryOne, execute } from '../lib/db.js';
 import * as exportService from '../services/exportService.js';
+import { parseFile } from '../services/fileParserService.js';
 
 const router = Router({ mergeParams: true });
 
@@ -150,6 +151,304 @@ function pickBrandingOverride(raw = {}) {
   return out;
 }
 
+function parseStoredList(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.filter(Boolean);
+  const raw = String(value).trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+  } catch {}
+  return [raw];
+}
+
+const SAVED_SLIDES_ROOT = path.join(config.export?.dir || './exports', 'saved_slides');
+
+function safeJoin(root, ...parts) {
+  const resolvedRoot = path.resolve(root);
+  const target = path.resolve(root, ...parts);
+  const rootWithSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
+  if (!target.startsWith(rootWithSep) && target !== resolvedRoot) {
+    throw new Error('Invalid path');
+  }
+  return target;
+}
+
+function formatSavedFolderName(date = new Date()) {
+  // Example: Saved_2026-03-24_13-04-22
+  const pad = (n) => String(n).padStart(2, '0');
+  return `Saved_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(
+    date.getMinutes()
+  )}-${pad(date.getSeconds())}`;
+}
+
+function sanitizeSavedSlidesFolderName(rawName) {
+  const s = String(rawName || '').trim();
+  // Allow typical safe filename characters only.
+  // This is a defense-in-depth measure (we still use safeJoin).
+  if (!s) return '';
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9 _\\-\\.]{0,140}$/.test(s)) {
+    throw new Error('Invalid folder name. Use letters, numbers, spaces, dash, underscore, or dot.');
+  }
+  return s;
+}
+
+async function listSavedSlides(projectId) {
+  const projectDir = safeJoin(SAVED_SLIDES_ROOT, `project_${projectId}`);
+  let entries = [];
+  try {
+    entries = await fs.readdir(projectDir, { withFileTypes: true });
+  } catch {
+    return { folders: [] };
+  }
+
+  const folders = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue;
+    const folderName = ent.name;
+    const folderPath = safeJoin(projectDir, folderName);
+
+    let fileEntries = [];
+    try {
+      fileEntries = await fs.readdir(folderPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    const pptFiles = fileEntries
+      .filter((f) => f.isFile() && f.name.toLowerCase().endsWith('.pptx'))
+      .slice(0, 200);
+
+    const files = await Promise.all(
+      pptFiles.map(async (f) => {
+        try {
+          const st = await fs.stat(safeJoin(folderPath, f.name));
+          return {
+            filename: f.name,
+            createdAt: st.mtime?.toISOString?.() || null,
+          };
+        } catch {
+          return { filename: f.name, createdAt: null };
+        }
+      })
+    );
+
+    // Sort newest first
+    files.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    folders.push({
+      name: folderName,
+      files,
+    });
+  }
+
+  // Sort folders newest first by their folder mtime (approx by folder name fallback)
+  folders.sort((a, b) => b.name.localeCompare(a.name));
+  return { folders };
+}
+
+async function downloadSavedSlidesFile(projectId, folderName, filename) {
+  const projectDir = safeJoin(SAVED_SLIDES_ROOT, `project_${projectId}`);
+  const safeFolder = String(folderName || '').trim();
+  const safeFile = String(filename || '').trim();
+  if (!safeFolder || !safeFile) throw new Error('Missing folderName/filename');
+
+  const filePath = safeJoin(projectDir, safeFolder, safeFile);
+  await fs.access(filePath);
+  return filePath;
+}
+
+async function loadDesignGuidelineText(projectId) {
+  const row = await queryOne(
+    `SELECT content_guideline_path AS contentGuidelinePath
+     FROM Project WHERE id = ? LIMIT 1`,
+    [projectId]
+  );
+  const paths = parseStoredList(row?.contentGuidelinePath);
+  if (!paths.length) return '';
+  const texts = [];
+  for (const fp of paths) {
+    try {
+      const ext = path.extname(fp || '').toLowerCase();
+      const chunks = await parseFile(fp, ext);
+      const t = (chunks || [])
+        .map((c) => String(c?.text || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+      if (t) texts.push(t);
+    } catch (err) {
+      // Ignore parse failures for individual files.
+    }
+  }
+  return texts.join('\n\n---\n\n').slice(0, 60000);
+}
+
+function extractPptCoverThemeFromDesignText(designText) {
+  const t = String(designText || '');
+  const flatLeftRe = /(flat\s*(cut|on)?\s*left)|(flat\s*on\s*left)|semi[-\s]?circle[\s\S]{0,120}?left/i;
+  const flatRightRe = /(flat\s*(cut|on)?\s*right)|(flat\s*on\s*right)|semi[-\s]?circle[\s\S]{0,120}?right/i;
+
+  const left = flatLeftRe.test(t);
+  const right = flatRightRe.test(t);
+
+  // If both exist, prefer right (later updates often specify right direction).
+  const coverFlatSide = right ? 'right' : left ? 'left' : 'left';
+
+  const shift = (() => {
+    const mLeft = t.match(/shift(?:ed)?[\s\S]{0,80}?(left)/i);
+    const mRight = t.match(/shift(?:ed)?[\s\S]{0,80}?(right)/i);
+    if (mRight?.[1] && !mLeft?.[1]) return 0.18;
+    if (mLeft?.[1] && !mRight?.[1]) return -0.18;
+    return 0;
+  })();
+
+  return { coverFlatSide, coverTitleShiftX: shift };
+}
+
+function extractBulletStyleFromDesignText(designText) {
+  const t = String(designText || '');
+  if (/diamond\s*bullets?/i.test(t) || /◆/.test(t)) return 'diamond';
+  if (/checkmark\s*bullets?/i.test(t) || /✓/.test(t)) return 'checkmark';
+  return null;
+}
+
+function extractImageFrameFromDesignText(designText) {
+  const t = String(designText || '');
+  if (/circular/i.test(t) && /image/i.test(t)) return 'circular';
+  if (/rectangular/i.test(t) && /image/i.test(t)) return 'rectangular';
+  if (/image\s*(frame|container)\s*.*circular/i.test(t)) return 'circular';
+  if (/image\s*(frame|container)\s*.*rectangular/i.test(t)) return 'rectangular';
+  return null;
+}
+
+async function loadPptOverridesFromDesignGuidelines(projectId) {
+  try {
+    const designText = await loadDesignGuidelineText(projectId);
+    if (!designText.trim()) return { cover: null, bulletStyle: null, imageFrame: null };
+    return {
+      cover: extractPptCoverThemeFromDesignText(designText),
+      bulletStyle: extractBulletStyleFromDesignText(designText),
+      imageFrame: extractImageFrameFromDesignText(designText),
+    };
+  } catch {
+    return { cover: null, bulletStyle: null, imageFrame: null };
+  }
+}
+
+router.get('/saved-slides', async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const out = await listSavedSlides(projectId);
+    return res.json(out);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to list saved slides' });
+  }
+});
+
+router.post('/saved-slides/save-mockups-pptx', async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const brandingOverride = req.body?.brandingOverride || {};
+    const requestedFolderName = sanitizeSavedSlidesFolderName(req.body?.folderName);
+
+    const [screenRows, specRows, project, branding, pptOverrides] = await Promise.all([
+      query(
+        `SELECT ${SCREEN_ROW}, ${MODULE_ROW}
+         FROM StoryboardScreen ss
+         LEFT JOIN Module m ON m.id = ss.module_id
+         WHERE ss.project_id = ?
+         ORDER BY ss.screen_no ASC`,
+        [projectId]
+      ),
+      query(
+        `SELECT ${SPEC_JOIN}
+         FROM VisualMockupSpec v
+         LEFT JOIN StoryboardScreen ss ON ss.id = v.screen_id
+         LEFT JOIN Module m ON m.id = ss.module_id
+         WHERE v.project_id = ?`,
+        [projectId]
+      ),
+      queryOne(`SELECT id, title FROM Project WHERE id = ?`, [projectId]),
+      queryOne(
+        `SELECT id, project_id AS projectId, logo_path AS logoPath, logo_placement AS logoPlacement,
+                primary_color AS primaryColor, secondary_color AS secondaryColor, accent_color AS accentColor,
+                text_color AS textColor, header_color AS headerColor, background_preference AS backgroundPreference,
+                primary_font AS primaryFont, secondary_font AS secondaryFont, heading_font_size AS headingFontSize,
+                subheading_font_size AS subheadingFontSize, body_font_size AS bodyFontSize,
+                design_philosophy AS designPhilosophy, imagery_style AS imageryStyle, character_style AS characterStyle,
+                brand_guidelines_path AS brandGuidelinesPath, created_at AS createdAt, updated_at AS updatedAt
+         FROM BrandingProfile WHERE project_id = ? LIMIT 1`,
+        [projectId]
+      ),
+      loadPptOverridesFromDesignGuidelines(projectId),
+    ]);
+
+    if (!screenRows.length) return res.status(404).json({ error: 'No storyboard screens found for this project.' });
+    const screens = screenRows.map(mapScreenWithModule);
+    const specs = specRows.map(mapSpecExport);
+    const specByScreenId = new Map(specs.map((s) => [s.screenId, s]));
+    const allSpecs = screens.map((screen) => {
+      const spec = specByScreenId.get(screen.id);
+      return (
+        spec || {
+          id: `fallback-${screen.id}`,
+          projectId,
+          screenId: screen.id,
+          screenType: screen.screenType,
+          screenTitle: screen.screenTitle,
+          specJson: null,
+          promptText: null,
+          status: 'pending',
+          screen,
+        }
+      );
+    });
+    allSpecs.sort(sortByScreenNoAsc);
+
+    const brandingData = {
+      ...(branding || {}),
+      ...pickBrandingOverride(brandingOverride),
+      pptTheme: {
+        ...(branding?.pptTheme || {}),
+        cover: pptOverrides?.cover || null,
+        bulletStyle: pptOverrides?.bulletStyle || null,
+        imageFrame: pptOverrides?.imageFrame || null,
+      },
+    };
+
+    const { filePath, filename } = await exportService.exportMockupsPptx(allSpecs, project.title, brandingData);
+
+    const folderName = requestedFolderName || formatSavedFolderName(new Date());
+    const destDir = safeJoin(SAVED_SLIDES_ROOT, `project_${projectId}`, folderName);
+    await fs.mkdir(destDir, { recursive: true });
+    const destPath = safeJoin(destDir, filename);
+
+    await fs.copyFile(filePath, destPath);
+    // Keep exportService's temp file tidy.
+    try {
+      await fs.unlink(filePath);
+    } catch {}
+
+    return res.json({
+      folderName,
+      filename,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to save PPT into Saved Slides' });
+  }
+});
+
+router.get('/saved-slides/download', async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const { folderName, filename } = req.query;
+    const filePath = await downloadSavedSlidesFile(projectId, folderName, filename);
+    return res.download(filePath, String(filename));
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Download failed' });
+  }
+});
+
 router.post('/idd-docx', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
@@ -237,7 +536,7 @@ router.post('/mockups-docx', async (req, res) => {
 router.post('/mockups-pptx', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const [screenRows, specRows, project, branding] = await Promise.all([
+    const [screenRows, specRows, project, branding, pptOverrides] = await Promise.all([
       query(
         `SELECT ${SCREEN_ROW}, ${MODULE_ROW}
          FROM StoryboardScreen ss
@@ -266,6 +565,7 @@ router.post('/mockups-pptx', async (req, res) => {
          FROM BrandingProfile WHERE project_id = ? LIMIT 1`,
         [projectId]
       ),
+      loadPptOverridesFromDesignGuidelines(projectId),
     ]);
     if (!screenRows.length) return res.status(404).json({ error: 'No storyboard screens found for this project.' });
 
@@ -293,6 +593,12 @@ router.post('/mockups-pptx', async (req, res) => {
     const brandingData = {
       ...(branding || {}),
       ...pickBrandingOverride(req.body?.brandingOverride),
+      pptTheme: {
+        ...(branding?.pptTheme || {}),
+        cover: pptOverrides?.cover || null,
+        bulletStyle: pptOverrides?.bulletStyle || null,
+        imageFrame: pptOverrides?.imageFrame || null,
+      },
     };
     const { filePath, filename } = await exportService.exportMockupsPptx(
       allSpecs,
@@ -310,10 +616,10 @@ router.post('/mockups-pptx', async (req, res) => {
   }
 });
 
-router.post('/mockups-pptx-debug', async (req, res) => {
+router.post('/mockups-pdf', async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
-    const [screenRows, specRows, project, branding] = await Promise.all([
+    const [screenRows, specRows, project, branding, pptOverrides] = await Promise.all([
       query(
         `SELECT ${SCREEN_ROW}, ${MODULE_ROW}
          FROM StoryboardScreen ss
@@ -342,6 +648,93 @@ router.post('/mockups-pptx-debug', async (req, res) => {
          FROM BrandingProfile WHERE project_id = ? LIMIT 1`,
         [projectId]
       ),
+      loadPptOverridesFromDesignGuidelines(projectId),
+    ]);
+
+    if (!screenRows.length) return res.status(404).json({ error: 'No storyboard screens found for this project.' });
+
+    const screens = screenRows.map(mapScreenWithModule);
+    const specs = specRows.map(mapSpecExport);
+    const specByScreenId = new Map(specs.map((s) => [s.screenId, s]));
+    const allSpecs = screens
+      .map((screen) => {
+        const spec = specByScreenId.get(screen.id);
+        return (
+          spec || {
+            id: `fallback-${screen.id}`,
+            projectId,
+            screenId: screen.id,
+            screenType: screen.screenType,
+            screenTitle: screen.screenTitle,
+            specJson: null,
+            promptText: null,
+            status: 'pending',
+            screen,
+          }
+        );
+      })
+      .sort(sortByScreenNoAsc);
+
+    const brandingData = {
+      ...(branding || {}),
+      ...pickBrandingOverride(req.body?.brandingOverride),
+      pptTheme: {
+        ...(branding?.pptTheme || {}),
+        cover: pptOverrides?.cover || null,
+        bulletStyle: pptOverrides?.bulletStyle || null,
+        imageFrame: pptOverrides?.imageFrame || null,
+      },
+    };
+
+    const { filePath, filename } = await exportService.exportMockupsPdf(allSpecs, project.title, brandingData);
+    const exp = await execute(
+      `INSERT INTO Export (project_id, export_type, file_path, version_no, created_by)
+       VALUES (?, 'mockups_pdf', ?, 1, ?)`,
+      [projectId, filePath, req.user.id]
+    );
+    return res.json({ filename, path: filePath, exportId: exp.insertId });
+  } catch (err) {
+    const isDev = String(config?.nodeEnv || process.env.NODE_ENV || 'development') !== 'production';
+    return res.status(500).json({
+      error: err?.message || 'PDF export failed',
+      ...(isDev ? { stack: err?.stack || null } : {}),
+    });
+  }
+});
+
+router.post('/mockups-pptx-debug', async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const [screenRows, specRows, project, branding, pptOverrides] = await Promise.all([
+      query(
+        `SELECT ${SCREEN_ROW}, ${MODULE_ROW}
+         FROM StoryboardScreen ss
+         LEFT JOIN Module m ON m.id = ss.module_id
+         WHERE ss.project_id = ?
+         ORDER BY ss.screen_no ASC`,
+        [projectId]
+      ),
+      query(
+        `SELECT ${SPEC_JOIN}
+         FROM VisualMockupSpec v
+         LEFT JOIN StoryboardScreen ss ON ss.id = v.screen_id
+         LEFT JOIN Module m ON m.id = ss.module_id
+         WHERE v.project_id = ?`,
+        [projectId]
+      ),
+      queryOne(`SELECT id, title FROM Project WHERE id = ?`, [projectId]),
+      queryOne(
+        `SELECT id, project_id AS projectId, logo_path AS logoPath, logo_placement AS logoPlacement,
+                primary_color AS primaryColor, secondary_color AS secondaryColor, accent_color AS accentColor,
+                text_color AS textColor, header_color AS headerColor, background_preference AS backgroundPreference,
+                primary_font AS primaryFont, secondary_font AS secondaryFont, heading_font_size AS headingFontSize,
+                subheading_font_size AS subheadingFontSize, body_font_size AS bodyFontSize,
+                design_philosophy AS designPhilosophy, imagery_style AS imageryStyle, character_style AS characterStyle,
+                brand_guidelines_path AS brandGuidelinesPath, created_at AS createdAt, updated_at AS updatedAt
+         FROM BrandingProfile WHERE project_id = ? LIMIT 1`,
+        [projectId]
+      ),
+      loadPptOverridesFromDesignGuidelines(projectId),
     ]);
 
     if (!screenRows.length) {
@@ -389,6 +782,12 @@ router.post('/mockups-pptx-debug', async (req, res) => {
       const brandingData = {
         ...(branding || {}),
         ...pickBrandingOverride(req.body?.brandingOverride),
+        pptTheme: {
+          ...(branding?.pptTheme || {}),
+          cover: pptOverrides?.cover || null,
+          bulletStyle: pptOverrides?.bulletStyle || null,
+          imageFrame: pptOverrides?.imageFrame || null,
+        },
       };
       const startedAt = Date.now();
       const result = await exportService.exportMockupsPptx(allSpecs, project?.title || 'Project', brandingData);

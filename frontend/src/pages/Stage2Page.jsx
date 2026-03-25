@@ -73,7 +73,7 @@ function IddDisplay({ idd }) {
           <span className="w-1 h-5 bg-sage rounded" />
           Project Overview
         </h3>
-        <div className="text-sm text-slate leading-relaxed">
+        <div className="text-sm text-slate leading-relaxed min-h-[160px] py-2">
           {overviewLines.length > 1 ? (
             <ul className="list-disc list-inside space-y-2 pl-1">
               {overviewLines.map((line, i) => (
@@ -114,7 +114,7 @@ function IddDisplay({ idd }) {
             </table>
           </div>
         ) : (
-          <div className="text-sm text-slate leading-relaxed">
+        <div className="text-sm text-slate leading-relaxed min-h-[160px] py-2">
             {archRows.length === 0 && typeof learningArchitecture === 'string' && learningArchitecture.includes('\n') ? (
               <ul className="list-disc list-inside space-y-2 pl-1">
                 {learningArchitecture.split(/\n+/).map((line, i) => (
@@ -154,7 +154,7 @@ function IddDisplay({ idd }) {
             </table>
           </div>
         ) : (
-          <div className="text-sm text-slate leading-relaxed">
+        <div className="text-sm text-slate leading-relaxed min-h-[160px] py-2">
             {typeof instructionalStrategy === 'string' && instructionalStrategy.includes('\n') ? (
               <ul className="list-disc list-inside space-y-2 pl-1">
                 {instructionalStrategy.split(/\n+/).map((line, i) => (

@@ -82,7 +82,24 @@ router.post('/ai-suggest/:section', async (req, res) => {
       existingParams
     );
     const { text } = await aiService.generateContent(prompt, {}, 'parameters_suggest');
-    return res.json({ suggestion: text });
+    let suggestion = String(text || '');
+    // Remove any accidental markdown code fences.
+    suggestion = suggestion.replace(/```[\s\S]*?```/g, '').trim();
+
+    // Convert inline single-asterisk emphasis (*text*) into **bold**.
+    // Avoid touching **bold** by requiring the wrapping * to not be adjacent to another '*'.
+    suggestion = suggestion.replace(/(^|[^*])\*([^*\n]+)\*(?=[^*]|$)/g, (_m, p1, p2) => `${p1}**${p2}**`);
+
+    // Replace stray "* " bullet lines with a non-star bullet.
+    // This keeps "**bold**" intact (double-asterisk won't match /^ *\*\s+/).
+    suggestion = suggestion.replace(/^\s*\*\s+/gm, '• ');
+
+    // Remove any remaining isolated '*' characters (but keep '**' intact).
+    suggestion = suggestion.replace(/(^|[^*])\*(?=[^*]|$)/g, '$1');
+
+    // Normalize excessive whitespace.
+    suggestion = suggestion.replace(/\n{3,}/g, '\n\n').trim();
+    return res.json({ suggestion });
   } catch (err) {
     logger.error('AI suggest error:', err.message);
     return res.status(500).json({ error: err.message });
