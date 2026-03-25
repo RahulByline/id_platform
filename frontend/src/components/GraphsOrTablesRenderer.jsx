@@ -8,11 +8,40 @@ mermaid.initialize({
 });
 
 function normalizeMermaidDefinition(input) {
-  const src = String(input || '').trim();
+  let src = String(input || '').trim();
   if (!src) return src;
 
-  // Typical valid starts
-  if (/^(graph|flowchart)\s+/i.test(src)) return src;
+  // Remove common code fences if they were included by the AI or stored as text.
+  src = src.replace(/^\s*```(?:mermaid)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  // If fences were inserted in the middle, strip remaining backticks too.
+  src = src.replace(/```/g, '').trim();
+
+  // If the whole diagram is wrapped in quotes, strip them.
+  src = src.replace(/^["']([\s\S]+)["']$/g, '$1').trim();
+
+  // If mermaid was stored with escaped newlines (common from JSON/string escaping),
+  // convert them back to real newlines so Mermaid can parse it.
+  src = src.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\r/g, '\r');
+  // Handle double-escaped sequences (e.g. "\\n" after parsing already).
+  src = src.replace(/\\\\r\\\\n/g, '\n').replace(/\\\\n/g, '\n').replace(/\\\\t/g, '\t').replace(/\\\\r/g, '\r');
+
+  // Remove trailing stray backslashes which can cause "Syntax error in text".
+  src = src.replace(/\\+$/g, '').trim();
+  // Also remove trailing backslashes per-line (common when the text was split/escaped).
+  src = src
+    .split('\n')
+    .map((line) => String(line).replace(/\\+$/g, '').trimEnd())
+    .join('\n')
+    .trim();
+
+  // Remove leading "mermaid" token without fences.
+  src = src.replace(/^mermaid\s+/i, '').trim();
+
+  // Extract the first mermaid-like block if AI included extra commentary.
+  const idx = src.search(/(^|\n)\s*(graph|flowchart)\s+/i);
+  if (idx > 0) {
+    src = src.slice(idx).trim();
+  }
 
   // If only direction is provided, prepend graph.
   if (/^(TD|LR|RL|BT)\b/i.test(src)) return `graph ${src}`;
@@ -22,7 +51,61 @@ function normalizeMermaidDefinition(input) {
     return src.replace(/^[a-z]{2,}\s+(TD|LR|RL|BT)\b/i, 'graph $1');
   }
 
+  // Typical valid starts
+  if (/^(graph|flowchart)\s+/i.test(src)) return src;
+
   return src;
+}
+
+function tryUnescapeQuotedMermaid(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  // If it's a JSON-string-like quoted value, unescape it.
+  // Example: "graph TD\\nA-->B"
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+    try {
+      // Replace single quotes with double quotes only for the JSON parse attempt.
+      const jsonLike = raw.startsWith("'") ? `"${raw.slice(1, -1)}"` : raw;
+      const parsed = JSON.parse(jsonLike);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function buildMermaidCandidates(rawMermaid) {
+  const unescaped = tryUnescapeQuotedMermaid(rawMermaid);
+  const base = unescaped ?? rawMermaid;
+  const n1 = normalizeMermaidDefinition(base);
+
+  // Candidate 2: extract starting from graph/flowchart within the string.
+  const idx = String(n1 || '').search(/(graph|flowchart)\s+/i);
+  const extracted = idx >= 0 ? String(n1).slice(idx).trim() : n1;
+  const n2 = normalizeMermaidDefinition(extracted);
+
+  // Candidate 3: replace HTML entities sometimes produced by renderers.
+  const entityReplaced = String(n2 || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#34;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<');
+  const n3 = normalizeMermaidDefinition(entityReplaced);
+
+  // De-dupe while preserving order.
+  const seen = new Set();
+  const out = [];
+  for (const cand of [n1, n2, n3]) {
+    const s = String(cand || '').trim();
+    if (!s) continue;
+    if (seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
 }
 
 function extractFlowSteps(mermaidText) {
@@ -93,20 +176,35 @@ export default function GraphsOrTablesRenderer({ dataJson, className = '', brand
     if (type === 'flowchart' && data.mermaid) {
       const id = 'mermaid-' + Math.random().toString(36).slice(2);
       const raw = String(data.mermaid || '');
-      const normalized = normalizeMermaidDefinition(raw);
+      const candidates = buildMermaidCandidates(raw);
 
       setError(null);
       setSvg(null);
 
-      mermaid
-        .render(id, raw)
-        .then(({ svg: s }) => setSvg(s))
-        .catch(() =>
-          mermaid
-            .render(`${id}-fixed`, normalized)
-            .then(({ svg: s }) => setSvg(s))
-            .catch((err) => setError(err.message))
-        );
+      const tryRender = async (i = 0) => {
+        if (i >= candidates.length) return;
+        const prevError = console.error;
+        const prevWarn = console.warn;
+        const prevLog = console.log;
+        // Mermaid may log "Syntax error in text" to console before rejecting.
+        // Suppress that noise while we attempt normalization-based recovery.
+        console.error = () => {};
+        console.warn = () => {};
+        console.log = () => {};
+        try {
+          const { svg: s } = await mermaid.render(`${id}-${i}`, candidates[i]);
+          setSvg(s);
+        } catch (err) {
+          if (i === candidates.length - 1) setError(err?.message || 'Mermaid render failed');
+          else await tryRender(i + 1);
+        } finally {
+          console.error = prevError;
+          console.warn = prevWarn;
+          console.log = prevLog;
+        }
+      };
+
+      tryRender(0);
     }
   }, [type, data?.mermaid]);
 
@@ -206,40 +304,17 @@ export default function GraphsOrTablesRenderer({ dataJson, className = '', brand
   }
 
   if (type === 'flowchart' && data.mermaid) {
-    if (error) {
-      const fallbackSteps = extractFlowSteps(data.mermaid);
-      return (
-        <div className={`rounded-lg bg-white p-4 ${className}`} style={{ border: `1px solid ${secondary}40` }}>
-          {title && <div className="font-semibold text-sm mb-3" style={{ color: headerColor }}>{title}</div>}
-          <div className="text-xs mb-3" style={{ color: primary }}>
-            Flowchart auto-recovered from invalid syntax.
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {(fallbackSteps.length ? fallbackSteps : ['Start', 'Process', 'End']).map((step, idx, arr) => (
-              <div key={`${step}-${idx}`} className="flex items-center gap-2">
-                <div
-                  className="px-3 py-1.5 rounded-md text-xs font-medium"
-                  style={{ background: `${secondary}15`, color: textColor, border: `1px solid ${secondary}40` }}
-                >
-                  {step}
-                </div>
-                {idx < arr.length - 1 && (
-                  <span className="text-xs font-mono" style={{ color: primary }}>
-                    -&gt;
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      );
-    }
     return (
       <div className={`overflow-x-auto rounded-lg bg-white p-4 ${className}`} style={{ border: `1px solid ${secondary}40` }}>
         {title && <div className="font-semibold text-sm mb-4" style={{ color: headerColor }}>{title}</div>}
         <div className="flex justify-center [&_svg]:max-w-full">
-          {svg && <div dangerouslySetInnerHTML={{ __html: svg }} />}
+          {svg ? <div dangerouslySetInnerHTML={{ __html: svg }} /> : null}
         </div>
+        {error ? (
+          <div className="mt-3 text-xs text-rose-700" style={{ whiteSpace: 'pre-wrap' }}>
+            Mermaid invalid: {error}
+          </div>
+        ) : null}
       </div>
     );
   }

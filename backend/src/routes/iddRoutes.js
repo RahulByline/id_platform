@@ -350,7 +350,7 @@ router.post('/generate-idd', async (req, res) => {
       topics: m.topics,
     }));
     const prompt = aiService.buildIDDPrompt(brief, params, outline);
-    const { json } = await aiService.generateContent(prompt, {}, 'idd', { temperature: 0.6 });
+    const { json } = await aiService.generateContent(prompt, {}, 'idd', { temperature: 0.35, maxTokens: 8192 });
 
     const toStr = (v) => (v == null ? null : typeof v === 'string' ? v : JSON.stringify(v));
 

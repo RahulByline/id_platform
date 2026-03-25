@@ -8,6 +8,7 @@ import path from 'path';
 import fs from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { config } from '../config/index.js';
+import { parseFile } from '../services/fileParserService.js';
 
 const router = Router({ mergeParams: true });
 
@@ -95,6 +96,271 @@ function resolveStoredPath(storedPath = '') {
   if (!p) return '';
   return path.isAbsolute(p) ? p : path.resolve(process.cwd(), p);
 }
+
+function normalizeHexColor(hex) {
+  const v = String(hex || '').trim();
+  if (!v) return null;
+  const m = v.match(/#[0-9a-fA-F]{6}/);
+  if (!m) return null;
+  return m[0].toUpperCase();
+}
+
+function findHexNearLabel(text, label, maxChars = 140) {
+  if (!text) return null;
+  const re = new RegExp(`${label}[\\s\\S]{0,${maxChars}}?(#[0-9a-fA-F]{6})`, 'i');
+  const m = text.match(re);
+  return m ? normalizeHexColor(m[1]) : null;
+}
+
+function extractPlacement(text) {
+  if (!text) return null;
+  const re = /Logo\s*Placement[\s\S]{0,140}?(Top\s*(Left|Center|Right))/i;
+  const m = text.match(re);
+  if (!m) return null;
+  const full = (m[1] || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (full.includes('top left')) return 'top-left';
+  if (full.includes('top center')) return 'top-center';
+  if (full.includes('top right')) return 'top-right';
+  return null;
+}
+
+function extractFont(text) {
+  if (!text) return null;
+  const re = /Primary\s*Font[\s\S]{0,160}?(?:is\s*|:|-)?\s*([A-Za-z][A-Za-z0-9 \-]{2,40})/i;
+  const m = text.match(re);
+  if (!m) return null;
+  const raw = String(m[1] || '').trim();
+  const lower = raw.toLowerCase();
+  // Avoid extracting UI placeholders as font.
+  if (!raw || lower.includes('select a font') || lower.includes('upload font')) return null;
+  return raw;
+}
+
+function extractBrandingFromDesignGuidelineText(designGuidelineText) {
+  const t = String(designGuidelineText || '');
+  const primaryColor = findHexNearLabel(t, 'Primary\\s*Color');
+  const secondaryColor = findHexNearLabel(t, 'Secondary\\s*Color');
+  const accentColor = findHexNearLabel(t, 'Accent\\s*Color');
+  const textColor = findHexNearLabel(t, 'Text\\s*Color');
+  const headerColor = findHexNearLabel(t, 'Header\\s*Color');
+
+  const logoPlacement = extractPlacement(t);
+  const primaryFont = extractFont(t);
+
+  const imageFrame = (() => {
+    const re = /image\s*(frame|container|placeholder)\s*[\s\S]{0,140}?(circular|rectangular|rectangle|square)/i;
+    const m = t.match(re);
+    if (!m) return null;
+    const v = String(m[2] || '').toLowerCase();
+    if (!v) return null;
+    if (v.includes('circular')) return 'circular';
+    if (v.includes('rectangular') || v.includes('rectangle') || v.includes('square')) return 'rectangular';
+    return null;
+  })();
+
+  const bulletStyle = (() => {
+    const re = /bullet\s*(style|design)?\s*[\s\S]{0,160}?(checkmark|diamond|✓|◆)/i;
+    const m = t.match(re);
+    const matched = m ? String(m[2] || '').trim() : '';
+    if (!matched) {
+      // Also check for "checkmark bullets" / "diamond bullets" without "bullet style" label.
+      if (/checkmark\s*bullets?/i.test(t)) return 'checkmark';
+      if (/diamond\s*bullets?/i.test(t)) return 'diamond';
+      return null;
+    }
+    const lower = matched.toLowerCase();
+    if (lower.includes('diamond') || matched.includes('◆')) return 'diamond';
+    if (lower.includes('checkmark') || matched.includes('✓')) return 'checkmark';
+    return null;
+  })();
+
+  const backgroundPreference = (() => {
+    const re = /background\s*preference[\s\S]{0,160}?is\s*([A-Za-z0-9 \-]+)/i;
+    const m = t.match(re);
+    if (!m) return null;
+    const v = String(m[1] || '').trim();
+    return v ? v : null;
+  })();
+
+  return {
+    primaryColor: primaryColor || null,
+    secondaryColor: secondaryColor || null,
+    accentColor: accentColor || null,
+    textColor: textColor || null,
+    headerColor: headerColor || null,
+    primaryFont: primaryFont || null,
+    secondaryFont: null,
+    logoPlacement: logoPlacement || null,
+    backgroundPreference: backgroundPreference || null,
+    designPhilosophy: null,
+    imageryStyle: null,
+    characterStyle: null,
+    imageFrame: imageFrame || null,
+    bulletStyle: bulletStyle || null,
+  };
+}
+
+function parseStoredList(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.filter(Boolean);
+  const raw = String(value).trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+  } catch {}
+  return [raw];
+}
+
+async function loadDesignGuidelineContext(projectId) {
+  const row = await queryOne(
+    `SELECT content_guideline_path AS contentGuidelinePath, content_guideline_name AS contentGuidelineName
+     FROM Project WHERE id = ? LIMIT 1`,
+    [projectId]
+  );
+  const paths = parseStoredList(row?.contentGuidelinePath);
+  const names = parseStoredList(row?.contentGuidelineName);
+  if (!paths.length) {
+    return { designGuidelineNames: [], designGuidelineText: '' };
+  }
+  const texts = [];
+  for (const fp of paths) {
+    try {
+      const ext = path.extname(fp || '').toLowerCase();
+      const chunks = await parseFile(fp, ext);
+      const t = (chunks || [])
+        .map((c) => String(c?.text || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+      if (t) texts.push(t);
+    } catch (err) {
+      logger.warn('Design guideline parse failed:', err.message);
+    }
+  }
+  return {
+    designGuidelineNames: names.filter(Boolean),
+    designGuidelineText: texts.join('\n\n---\n\n').slice(0, 60000),
+  };
+}
+
+router.post('/branding/apply-from-design-guidelines', async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    let guidelineCtx = { designGuidelineNames: [], designGuidelineText: '' };
+    try {
+      guidelineCtx = await loadDesignGuidelineContext(projectId);
+    } catch (err) {
+      logger.error('Failed to load design guideline context:', err.message);
+      guidelineCtx = { designGuidelineNames: [], designGuidelineText: '' };
+    }
+    if (!guidelineCtx.designGuidelineText.trim()) {
+      return res.status(400).json({ error: 'No Design guideline files found. Upload guideline files first.' });
+    }
+
+    const extracted = extractBrandingFromDesignGuidelineText(guidelineCtx.designGuidelineText);
+    const hasEnoughColors = Boolean(extracted.primaryColor || extracted.textColor || extracted.accentColor);
+
+    let payload = extracted;
+    if (!hasEnoughColors) {
+      const prompt = aiService.buildBrandingFromDesignGuidelinesPrompt(guidelineCtx);
+      const { json, text } = await aiService.generateContent(prompt, {}, 'branding_from_guidelines', {
+        temperature: 0.2,
+        maxTokens: 4096,
+      });
+      payload = (json && typeof json === 'object') ? json : null;
+      if (!payload) {
+        // Degrade gracefully: keep whatever we extracted via regex (may be partial),
+        // instead of failing the whole request with 500.
+        logger.warn(
+          'AI returned invalid branding JSON; falling back to regex extraction only.',
+          String(text || '').slice(0, 200)
+        );
+        payload = extracted || {};
+      }
+    }
+
+    const existing = await queryOne(`SELECT id FROM BrandingProfile WHERE project_id = ? LIMIT 1`, [projectId]);
+    const data = {
+      primaryColor: payload.primaryColor,
+      secondaryColor: payload.secondaryColor,
+      accentColor: payload.accentColor,
+      textColor: payload.textColor,
+      headerColor: payload.headerColor,
+      primaryFont: payload.primaryFont,
+      secondaryFont: payload.secondaryFont,
+      logoPlacement: payload.logoPlacement,
+      backgroundPreference: payload.backgroundPreference,
+      designPhilosophy: payload.designPhilosophy,
+      imageryStyle: payload.imageryStyle,
+      characterStyle: payload.characterStyle,
+    };
+    const hasAnyValue = Object.values(data).some((v) => v !== undefined && v !== null && String(v).trim() !== '');
+    if (!hasAnyValue && existing) {
+      const updated = await queryOne(`SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE id = ?`, [existing.id]);
+      return res.json(mapBrandingForClient(updated, projectId));
+    }
+    if (!hasAnyValue && !existing) {
+      return res.json(null);
+    }
+    const colMap = {
+      primaryColor: 'primary_color',
+      secondaryColor: 'secondary_color',
+      accentColor: 'accent_color',
+      textColor: 'text_color',
+      headerColor: 'header_color',
+      primaryFont: 'primary_font',
+      secondaryFont: 'secondary_font',
+      logoPlacement: 'logo_placement',
+      backgroundPreference: 'background_preference',
+      designPhilosophy: 'design_philosophy',
+      imageryStyle: 'imagery_style',
+      characterStyle: 'character_style',
+    };
+
+    if (existing) {
+      const sets = [];
+      const vals = [];
+      for (const k of Object.keys(data)) {
+        if (data[k] !== undefined && data[k] !== null && String(data[k]).trim() !== '') {
+          sets.push(`${colMap[k]} = ?`);
+          vals.push(String(data[k]).trim());
+        }
+      }
+      vals.push(existing.id);
+      if (sets.length) {
+        await execute(`UPDATE BrandingProfile SET ${sets.join(', ')} WHERE id = ?`, vals);
+      }
+      const updated = await queryOne(`SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE id = ?`, [existing.id]);
+      return res.json(mapBrandingForClient(updated, projectId));
+    }
+
+    const ins = await execute(
+      `INSERT INTO BrandingProfile (project_id, primary_color, secondary_color, accent_color, text_color, header_color,
+        primary_font, secondary_font, logo_placement, background_preference, design_philosophy, imagery_style, character_style)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        projectId,
+        data.primaryColor ?? null,
+        data.secondaryColor ?? null,
+        data.accentColor ?? null,
+        data.textColor ?? null,
+        data.headerColor ?? null,
+        data.primaryFont ?? null,
+        data.secondaryFont ?? null,
+        data.logoPlacement ?? null,
+        data.backgroundPreference ?? null,
+        data.designPhilosophy ?? null,
+        data.imageryStyle ?? null,
+        data.characterStyle ?? null,
+      ]
+    );
+    const created = await queryOne(`SELECT ${BRAND_SELECT} FROM BrandingProfile WHERE id = ?`, [ins.insertId]);
+    return res.json(mapBrandingForClient(created, projectId));
+  } catch (err) {
+    logger.error('apply-from-design-guidelines failed:', err?.stack || err?.message || String(err));
+    return res.status(500).json({ error: err?.message || 'Internal error' });
+  }
+});
 
 const SCREEN_ROW = `id, project_id AS projectId, module_id AS moduleId, topic_id AS topicId, screen_no AS screenNo,
   screen_title AS screenTitle, screen_type AS screenType, bloom_level AS bloomLevel,
@@ -494,6 +760,19 @@ router.post('/generate-mockup-specs', async (req, res) => {
         [projectId]
       ),
     ]);
+
+    let guidelineCtx = { designGuidelineNames: [], designGuidelineText: '' };
+    try {
+      guidelineCtx = await loadDesignGuidelineContext(projectId);
+    } catch (err) {
+      logger.error('Failed to load design guideline context for mockups:', err?.stack || err?.message || String(err));
+      guidelineCtx = { designGuidelineNames: [], designGuidelineText: '' };
+    }
+
+    const guidelineOverrides = guidelineCtx?.designGuidelineText
+      ? extractBrandingFromDesignGuidelineText(guidelineCtx.designGuidelineText)
+      : {};
+
     const brandingData = branding || {};
     await execute(`DELETE FROM VisualMockupSpec WHERE project_id = ?`, [projectId]);
     for (const screen of screens) {
@@ -501,10 +780,24 @@ router.post('/generate-mockup-specs', async (req, res) => {
         const prompt = aiService.buildVisualMockupPrompt(
           brandingData,
           screen.screenType || 'Content',
-          screen
+          screen,
+          guidelineCtx
         );
-        const { json } = await aiService.generateContent(prompt, {}, 'mockup_spec');
+        const { json } = await aiService.generateContent(prompt, {}, 'mockup_spec', {
+          temperature: 0.2,
+          maxTokens: 4096,
+        });
         const spec = json?.spec || {};
+        // Deterministic overrides from guideline text (when explicitly mentioned).
+        if (guidelineOverrides.imageFrame && !spec.imageFrame) spec.imageFrame = guidelineOverrides.imageFrame;
+        if (guidelineOverrides.bulletStyle && !spec.bulletStyle) spec.bulletStyle = guidelineOverrides.bulletStyle;
+        if (guidelineOverrides.imageFrame && spec.imageFrame && guidelineOverrides.imageFrame !== spec.imageFrame) {
+          // If guidelines explicitly mention the frame shape, force it.
+          spec.imageFrame = guidelineOverrides.imageFrame;
+        }
+        if (guidelineOverrides.bulletStyle && spec.bulletStyle && guidelineOverrides.bulletStyle !== spec.bulletStyle) {
+          spec.bulletStyle = guidelineOverrides.bulletStyle;
+        }
         const promptText = json?.promptText || '';
         await execute(
           `INSERT INTO VisualMockupSpec (project_id, screen_id, screen_type, screen_title, spec_json, prompt_text, status)

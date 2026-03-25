@@ -85,43 +85,89 @@ export async function parsePdf(filePath) {
  */
 export async function parsePptx(filePath) {
   try {
-    const XLSX = await loadXlsx();
-    const workbook = XLSX.readFile(filePath, { type: 'file' });
+    // PPTX is a ZIP file with slide XML. We extract all text runs (<a:t>)
+    // from slide XML and (best-effort) notes XML.
+    const JSZip = (await import('jszip')).default;
+    const buffer = await fs.readFile(filePath);
+    const zip = await JSZip.loadAsync(buffer);
+
+    const keys = Object.keys(zip.files || {});
+    const slideKeys = keys
+      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+      .sort((a, b) => {
+        const an = parseInt(a.match(/slide(\d+)\.xml/i)?.[1] || '0', 10);
+        const bn = parseInt(b.match(/slide(\d+)\.xml/i)?.[1] || '0', 10);
+        return an - bn;
+      });
+
+    const decodeXmlEntities = (s) => {
+      if (!s) return '';
+      return String(s)
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        .replace(/&#([0-9]+);/g, (_, d) => String.fromCharCode(parseInt(d, 10)));
+    };
+
     const chunks = [];
-    workbook.SheetNames.forEach((name, idx) => {
-      const sheet = workbook.Sheets[name];
-      const text = XLSX.utils.sheet_to_txt(sheet);
-      if (text && text.trim()) {
+    for (let i = 0; i < slideKeys.length; i++) {
+      const slideKey = slideKeys[i];
+      const slideIndex = i + 1;
+      const xml = await zip.file(slideKey)?.async('string');
+      if (!xml) continue;
+
+      const tRegex = /<a:t(?:\s+[^>]*)?>([\s\S]*?)<\/a:t>/g;
+      const texts = [];
+      for (const match of xml.matchAll(tRegex)) {
+        const raw = match?.[1] || '';
+        const decoded = decodeXmlEntities(raw);
+        const cleaned = decoded.replace(/\s+/g, ' ').trim();
+        if (cleaned) texts.push(cleaned);
+      }
+
+      let combined = texts.join(' ');
+      combined = combined.replace(/\s+/g, ' ').trim();
+
+      // Best-effort speaker notes
+      const noteKey = slideIndex
+        ? slideIndex === 1
+          ? 'ppt/notesSlides/notesSlide1.xml'
+          : `ppt/notesSlides/notesSlide${slideIndex}.xml`
+        : null;
+      if (noteKey && zip.file(noteKey)) {
+        const notesXml = await zip.file(noteKey).async('string');
+        const noteTexts = [];
+        for (const match of notesXml.matchAll(tRegex)) {
+          const raw = match?.[1] || '';
+          const decoded = decodeXmlEntities(raw);
+          const cleaned = decoded.replace(/\s+/g, ' ').trim();
+          if (cleaned) noteTexts.push(cleaned);
+        }
+        const notesCombined = noteTexts.join(' ').replace(/\s+/g, ' ').trim();
+        if (notesCombined) {
+          combined = combined ? `${combined} | Notes: ${notesCombined}` : notesCombined;
+        }
+      }
+
+      if (combined) {
         chunks.push({
           sourceLabel: path.basename(filePath),
           sourceType: 'pptx',
-          sectionReference: `Slide ${idx + 1}`,
-          text: text.trim(),
+          sectionReference: `Slide ${slideIndex}`,
+          text: combined,
         });
       }
-    });
-    if (chunks.length === 0) {
-      // Fallback: try to get any text
-      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-      const text = firstSheet ? XLSX.utils.sheet_to_txt(firstSheet) : '';
-      chunks.push({
-        sourceLabel: path.basename(filePath),
-        sourceType: 'pptx',
-        sectionReference: null,
-        text: text || '(PPTX extraction limited - consider manual input)',
-      });
     }
+
+    // If we couldn't extract any text, return empty (so the corpus builder can
+    // decide how to report "no extracted content" without injecting parsing-limitation wording).
     return chunks;
   } catch (err) {
-    logger.warn('PPTX parse fallback - limited support:', err.message);
-    return [
-      {
-        sourceLabel: path.basename(filePath),
-        sourceType: 'pptx',
-        sectionReference: null,
-        text: '(PPT/PPTX parsing has limited support. Please add key content manually or use PDF export.)',
-      },
-    ];
+    logger.warn('PPTX parse error:', err.message);
+    return [];
   }
 }
 

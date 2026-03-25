@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import api, { getDownloadUrl } from '../api/client';
 import MockupScreenView from '../components/MockupScreenView';
 
@@ -92,6 +92,7 @@ function toBrandingExportPayload(branding = {}) {
 export default function Stage4Page() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const projectId = Number(id);
   const hasValidProjectId = Number.isInteger(projectId) && projectId > 0;
   const [branding, setBranding] = useState({});
@@ -104,8 +105,6 @@ export default function Stage4Page() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [downloadingFromPreview, setDownloadingFromPreview] = useState(false);
-  const [runningPptDebug, setRunningPptDebug] = useState(false);
-  const [pptDebugResult, setPptDebugResult] = useState(null);
   const [pptEditMode, setPptEditMode] = useState(false);
   const [pptEditSaving, setPptEditSaving] = useState(false);
   const [pptEditError, setPptEditError] = useState('');
@@ -117,6 +116,36 @@ export default function Stage4Page() {
   const [logoPreviewUrl, setLogoPreviewUrl] = useState('');
   const [primaryFontPreviewUrl, setPrimaryFontPreviewUrl] = useState('');
   const [savingMockupState, setSavingMockupState] = useState(false);
+  const [savedSlidesSaving, setSavedSlidesSaving] = useState(false);
+
+  const [saveToFolderModalOpen, setSaveToFolderModalOpen] = useState(false);
+  const [saveToFolderLoading, setSaveToFolderLoading] = useState(false);
+  const [savedSlideFolderList, setSavedSlideFolderList] = useState([]);
+  const [saveFolderCreateNew, setSaveFolderCreateNew] = useState(false);
+  const [saveFolderNameInput, setSaveFolderNameInput] = useState('');
+
+  const hasAutoOpenedPptPreviewRef = useRef(false);
+  const autoOpenPptPreview = useMemo(() => {
+    const params = new URLSearchParams(location.search || '');
+    return params.get('pptPreview') === '1';
+  }, [location.search]);
+
+  useEffect(() => {
+    if (!autoOpenPptPreview) return;
+    if (!specs.length) return;
+    if (hasAutoOpenedPptPreviewRef.current) return;
+    if (previewOpen) return;
+    hasAutoOpenedPptPreviewRef.current = true;
+    setPreviewIndex(0);
+    setPreviewOpen(true);
+  }, [autoOpenPptPreview, specs.length, previewOpen]);
+
+  useEffect(() => {
+    // Reset auto-open behavior when switching projects.
+    hasAutoOpenedPptPreviewRef.current = false;
+    setPreviewOpen(false);
+    setPreviewIndex(0);
+  }, [projectId]);
 
   const showToast = (message, type = 'info', timeoutMs = 3200) => {
     const id = Date.now();
@@ -219,9 +248,9 @@ export default function Stage4Page() {
   const brandingForPreview = useMemo(
     () => ({
       ...branding,
-      // Prefer authenticated blob URL; fallback to API URL so preview still attempts display.
-      logoUrl: logoPreviewUrl || branding?.logoUrl || '',
-      primaryFontUrl: primaryFontPreviewUrl || branding?.primaryFontUrl || '',
+      // Use authenticated blob URLs only; API URLs in <img>/<style> won't include auth headers.
+      logoUrl: logoPreviewUrl || '',
+      primaryFontUrl: primaryFontPreviewUrl || '',
     }),
     [branding, logoPreviewUrl, primaryFontPreviewUrl]
   );
@@ -232,6 +261,16 @@ export default function Stage4Page() {
       showToast('Branding saved.', 'success');
     } catch (err) {
       showToast(err.response?.data?.error || 'Save failed', 'error');
+    }
+  };
+
+  const applyBrandingFromDesignGuidelines = async () => {
+    try {
+      const { data } = await api.post(`/projects/${projectId}/branding/apply-from-design-guidelines`);
+      setBranding(data || {});
+      showToast('Branding applied from Design Guidelines.', 'success');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to apply from design guidelines', 'error');
     }
   };
 
@@ -314,24 +353,6 @@ export default function Stage4Page() {
     setGenerating(false);
   };
 
-  const saveMockups = async () => {
-    if (specs.length === 0) {
-      showToast('No mockup screens to save. Generate mockups first.', 'info');
-      return;
-    }
-    setSaving(true);
-    try {
-      const { data } = await api.post(`/projects/${projectId}/export/mockups-docx`);
-      if (data.exportId) {
-        window.open(getDownloadUrl(`/projects/${projectId}/exports/download/${data.exportId}`), '_blank');
-      }
-      showToast(`Saved: ${data.filename}`, 'success');
-    } catch (err) {
-      showToast(err.response?.data?.error || 'Save failed', 'error');
-    }
-    setSaving(false);
-  };
-
   const saveMockupsPpt = async () => {
     if (specs.length === 0) {
       showToast('No mockup screens to download. Generate mockups first.', 'info');
@@ -362,6 +383,55 @@ export default function Stage4Page() {
     setSaving(false);
   };
 
+  const openSaveToFolderModal = async () => {
+    if (specs.length === 0) {
+      showToast('No mockup screens to save. Generate mockups first.', 'info');
+      return;
+    }
+    setSaveToFolderModalOpen(true);
+    setSaveToFolderLoading(true);
+    setSaveFolderCreateNew(false);
+    setSaveFolderNameInput(`Saved_${new Date().toISOString().slice(0, 10).replace(/-/g, '-')}_${new Date().toTimeString().slice(0, 8).replace(/:/g, '-')}`);
+    try {
+      const { data } = await api.get(`/projects/${projectId}/export/saved-slides`);
+      setSavedSlideFolderList(Array.isArray(data?.folders) ? data.folders : []);
+      if (data?.folders?.length) {
+        // Default to the first existing folder (so dropdown and confirm stay consistent).
+        setSaveFolderNameInput(String(data.folders[0]?.name || saveFolderNameInput));
+      } else {
+        setSaveFolderCreateNew(true);
+      }
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to load Saved Slides folders', 'error');
+      setSavedSlideFolderList([]);
+      setSaveFolderCreateNew(true);
+    } finally {
+      setSaveToFolderLoading(false);
+    }
+  };
+
+  const confirmSaveToFolder = async () => {
+    setSavedSlidesSaving(true);
+    try {
+      const folderNameToSend = String(saveFolderNameInput || savedSlideFolderList?.[0]?.name || '').trim();
+
+      await api.put(`/projects/${projectId}/branding`, toBrandingExportPayload(branding));
+
+      const { data } = await api.post(`/projects/${projectId}/export/saved-slides/save-mockups-pptx`, {
+        brandingOverride: toBrandingExportPayload(branding),
+        folderName: saveFolderCreateNew ? folderNameToSend || undefined : folderNameToSend || undefined,
+      });
+
+      showToast(`Saved PPT: ${data?.folderName || 'Saved Slides'}`, 'success');
+      setSaveToFolderModalOpen(false);
+      navigate(`/projects/${projectId}/saved-slides`);
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to save PPT', 'error');
+    } finally {
+      setSavedSlidesSaving(false);
+    }
+  };
+
   const downloadPptFromPreview = async () => {
     if (!specs.length) return;
     setDownloadingFromPreview(true);
@@ -369,24 +439,6 @@ export default function Stage4Page() {
       await saveMockupsPpt();
     } finally {
       setDownloadingFromPreview(false);
-    }
-  };
-
-  const runPptExportDebug = async () => {
-    setRunningPptDebug(true);
-    setPptDebugResult(null);
-    try {
-      const data = await api.post(`/projects/${projectId}/export/mockups-pptx-debug`).then((r) => r.data);
-      setPptDebugResult(data);
-    } catch (err) {
-      setPptDebugResult(
-        err?.response?.data || {
-          ok: false,
-          error: err?.message || 'Unknown debug error',
-        }
-      );
-    } finally {
-      setRunningPptDebug(false);
     }
   };
 
@@ -596,14 +648,17 @@ export default function Stage4Page() {
                   value={branding.primaryFont || ''}
                   onChange={(e) => setBranding((b) => ({ ...b, primaryFont: e.target.value }))}
                   className="flex-1 px-3 py-2 border border-cream rounded-lg bg-white"
+                  style={{ fontFamily: branding.primaryFont || undefined }}
                 >
                   <option value="">Select a font</option>
                   {branding.primaryFont &&
                     !PRIMARY_FONT_OPTIONS.includes(branding.primaryFont) && (
-                      <option value={branding.primaryFont}>{branding.primaryFont}</option>
+                      <option value={branding.primaryFont} style={{ fontFamily: branding.primaryFont }}>
+                        {branding.primaryFont}
+                      </option>
                     )}
                   {PRIMARY_FONT_OPTIONS.map((fontName) => (
-                    <option key={fontName} value={fontName}>
+                    <option key={fontName} value={fontName} style={{ fontFamily: fontName }}>
                       {fontName}
                     </option>
                   ))}
@@ -697,24 +752,31 @@ export default function Stage4Page() {
           >
             Save Branding
           </button>
+          <button
+            type="button"
+            onClick={applyBrandingFromDesignGuidelines}
+            className="ml-3 px-5 py-2.5 border border-sage text-sage font-semibold rounded-lg hover:bg-sage/10"
+          >
+            Apply from Design Guidelines
+          </button>
         </div>
 
         <div className="flex justify-between items-center mb-4">
           <h3 className="font-semibold text-ink">Mockup Screens</h3>
           <div className="flex gap-3">
             <button
-              onClick={saveMockups}
-              disabled={saving || specs.length === 0}
-              className="px-4 py-2 bg-sage text-white rounded-lg text-sm font-semibold hover:bg-sage/90 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {saving ? 'Saving...' : '↓ Save as DOCX'}
-            </button>
-            <button
               onClick={saveMockupsPpt}
               disabled={saving || specs.length === 0}
               className="px-4 py-2 bg-sage text-white rounded-lg text-sm font-semibold hover:bg-sage/90 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? 'Saving...' : '↓ Download as PPT'}
+            </button>
+            <button
+              onClick={openSaveToFolderModal}
+              disabled={savedSlidesSaving || specs.length === 0}
+              className="px-4 py-2 border border-sage text-sage rounded-lg text-sm font-semibold hover:bg-sage/10 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {savedSlidesSaving ? 'Saving...' : '↓ Save PPT'}
             </button>
             <button
               onClick={openPptPreview}
@@ -730,59 +792,40 @@ export default function Stage4Page() {
             >
               {generating ? 'Generating...' : '✦ Generate Mockup Screens'}
             </button>
-            <button
-              onClick={runPptExportDebug}
-              disabled={runningPptDebug}
-              className="px-4 py-2 border border-cream rounded-lg text-slate text-sm hover:bg-paper disabled:opacity-50"
-            >
-              {runningPptDebug ? 'Running PPT Debug...' : 'PPT Debug'}
-            </button>
           </div>
         </div>
-        {pptDebugResult && (
-          <div className="mb-4 bg-white border border-cream rounded-xl p-4">
-            <div className={`text-sm font-semibold ${pptDebugResult.ok ? 'text-sage' : 'text-rust'}`}>
-              {pptDebugResult.ok ? 'PPT debug completed successfully' : 'PPT debug failed'}
-            </div>
-            <div className="text-xs text-mist mt-1">
-              Project: {pptDebugResult.projectId || id} | Storyboard: {pptDebugResult.storyboardCount ?? '-'} |
-              Specs: {pptDebugResult.specCount ?? '-'} | Merged: {pptDebugResult.mergedCount ?? '-'}
-            </div>
-            <pre className="mt-3 text-[11px] leading-5 max-h-80 overflow-auto bg-paper border border-cream rounded-md p-3">
-              {JSON.stringify(pptDebugResult, null, 2)}
-            </pre>
-          </div>
-        )}
         <div className="grid grid-cols-1 xl:grid-cols-[290px_1fr] gap-5 items-start">
-          <aside className="bg-white border border-cream rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-cream bg-paper">
-              <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-mist">Screens</div>
-            </div>
-            <div className="h-[82vh] overflow-y-auto">
-              {specs.map((s) => (
-                <button
-                  key={`screen-nav-${s.id}`}
-                  type="button"
-                  onClick={() => setOpenedSpec(s)}
-                  className="w-full text-left px-4 py-3 border-b border-cream/80 hover:bg-sage/5 transition"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] text-mist">{s.screen?.screenNo || '—'}</span>
-                    <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
-                  </div>
-                  <div className="mt-1 text-sm font-semibold text-ink leading-5 truncate">
-                    {s.screenTitle || s.screen?.screenTitle || s.screenType || 'Screen'}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-0.5 truncate">
-                    {s.screen?.screenType || 'Content'}
-                    {s.screen?.module?.moduleNo != null ? ` · Module ${s.screen.module.moduleNo}` : ''}
-                    {' · '}
-                    {s.screen?.estimatedTimeSeconds || 120}s
-                  </div>
-                </button>
-              ))}
-            </div>
-          </aside>
+          <div className="flex flex-col gap-5">
+            <aside className="bg-white border border-cream rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-cream bg-paper">
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-mist">Screens</div>
+              </div>
+              <div className="h-[calc(100vh-250px)] overflow-y-auto">
+                {specs.map((s) => (
+                  <button
+                    key={`screen-nav-${s.id}`}
+                    type="button"
+                    onClick={() => setOpenedSpec(s)}
+                    className="w-full text-left px-4 py-3 border-b border-cream/80 hover:bg-sage/5 transition"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] text-mist">{s.screen?.screenNo || '—'}</span>
+                      <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
+                    </div>
+                    <div className="mt-1 text-sm font-semibold text-ink leading-5 truncate">
+                      {s.screenTitle || s.screen?.screenTitle || s.screenType || 'Screen'}
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5 truncate">
+                      {s.screen?.screenType || 'Content'}
+                      {s.screen?.module?.moduleNo != null ? ` · Module ${s.screen.module.moduleNo}` : ''}
+                      {' · '}
+                      {s.screen?.estimatedTimeSeconds || 120}s
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </aside>
+          </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
             {specs.map((s) => (
@@ -942,6 +985,107 @@ export default function Stage4Page() {
             </div>
           </div>
         )}
+
+        {saveToFolderModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/70"
+            onClick={() => setSaveToFolderModalOpen(false)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl w-[97vw] max-w-[720px] max-h-[90vh] overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-3 border-b border-cream">
+                <div className="font-semibold text-ink">Save PPT</div>
+                <button
+                  onClick={() => setSaveToFolderModalOpen(false)}
+                  className="w-8 h-8 rounded-full bg-cream hover:bg-mist flex items-center justify-center text-ink font-bold"
+                  type="button"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto">
+                <div className="mb-4 text-sm text-mist">
+                  Choose the folder where the PPT should be saved.
+                </div>
+
+                {saveToFolderLoading ? (
+                  <div className="text-sm text-slate-600">Loading folders...</div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={saveFolderCreateNew}
+                        onChange={(e) => setSaveFolderCreateNew(e.target.checked)}
+                        className="mt-1"
+                      />
+                      <div>
+                        <div className="font-semibold text-ink">Create a new folder</div>
+                        <div className="text-xs text-mist mt-1">A new “Saved_*” folder will be created.</div>
+                      </div>
+                    </div>
+
+                    {!saveFolderCreateNew && savedSlideFolderList?.length ? (
+                      <div>
+                        <label className="block text-xs font-mono uppercase text-mist mb-1">Select folder</label>
+                        <select
+                          value={saveFolderNameInput || savedSlideFolderList?.[0]?.name || ''}
+                          onChange={(e) => {
+                            // Set createNew=false and store chosen folder as input for confirm.
+                            setSaveFolderCreateNew(false);
+                            setSaveFolderNameInput(e.target.value);
+                          }}
+                          className="w-full px-3 py-2 border border-cream rounded-lg bg-paper"
+                        >
+                          {savedSlideFolderList.map((f) => (
+                            <option key={f.name} value={f.name}>
+                              {f.name} ({(f.files || []).length} PPTs)
+                            </option>
+                          ))}
+                        </select>
+                        <div className="text-xs text-mist mt-1">You can change to “Create new folder” anytime.</div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-mono uppercase text-mist mb-1">Folder name</label>
+                        <input
+                          value={saveFolderNameInput}
+                          onChange={(e) => setSaveFolderNameInput(e.target.value)}
+                          className="w-full px-3 py-2 border border-cream rounded-lg bg-paper font-mono"
+                          placeholder="Saved_YYYY-MM-DD_HH-MM-SS"
+                        />
+                        <div className="text-xs text-mist mt-1">Only letters/numbers/space/_/-/. are allowed.</div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-4 border-t border-cream bg-white flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSaveToFolderModalOpen(false)}
+                  disabled={savedSlidesSaving}
+                  className="px-4 py-2 border border-cream rounded-lg text-slate hover:bg-paper disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmSaveToFolder}
+                  disabled={savedSlidesSaving || specs.length === 0 || saveToFolderLoading}
+                  className="px-4 py-2 bg-sage text-white rounded-lg font-semibold hover:bg-sage/90 disabled:opacity-50"
+                >
+                  {savedSlidesSaving ? 'Saving...' : 'Save into Folder'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {previewOpen && previewSpec && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/70"

@@ -10,6 +10,8 @@ import Stage2Page from './pages/Stage2Page';
 import GuidelinesPage from './pages/GuidelinesPage';
 import Stage3Page from './pages/Stage3Page';
 import Stage4Page from './pages/Stage4Page';
+import SavedSlidesPage from './pages/SavedSlidesPage';
+import SavedSlidesLandingPage from './pages/SavedSlidesLandingPage';
 import ExportsPage from './pages/ExportsPage';
 import AdminPanel from './pages/AdminPanel';
 import AIManagementPage from './pages/AIManagementPage';
@@ -42,6 +44,8 @@ function App() {
         <Route path="projects/:id/guidelines" element={<GuidelinesPage />} />
         <Route path="projects/:id/stage3" element={<Stage3Page />} />
         <Route path="projects/:id/stage4" element={<Stage4Page />} />
+        <Route path="projects/:id/saved-slides" element={<SavedSlidesPage />} />
+        <Route path="saved-slides" element={<SavedSlidesLandingPage />} />
         <Route path="projects/:id/exports" element={<ExportsPage />} />
         <Route path="admin" element={<Navigate to="/admin/users" replace />} />
         <Route path="admin/:tab" element={<AdminPanel />} />
